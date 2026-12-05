@@ -209,7 +209,7 @@ function vLog(){
 function vPair(){
   return `<section class="pair">
     <h1 class="page-t">Connect this device</h1>
-    <p>Open the private setup link Claude gave you on this phone or PC. It connects Atlas to your sheet once, and after that it opens straight away.</p>
+    <p>Open your private setup link on this phone or PC. It connects Atlas to your sheet once, and after that it opens straight away.</p>
   </section>`;
 }
 
