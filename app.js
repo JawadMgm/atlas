@@ -203,7 +203,10 @@ function vLog(){
   <h2>Recent</h2>
   <div class="panel">${D.log.length ? D.log.map(l => `<div class="row"><span class="when">${nice(l.date)}</span>${sw(l.client)}
     <span class="grow">${esc(l.client)} <span class="muted">${l.count > 0 ? "+" : ""}${l.count} ${esc(l.item.toLowerCase())}</span>${l.note ? ` <span class="faint small">${esc(l.note)}</span>` : ""}</span></div>`).join("")
-    : '<div class="row muted">Nothing logged yet. Tap + on the Week tab when you post.</div>'}</div>`;
+    : '<div class="row muted">Nothing logged yet. Tap + on the Week tab when you post.</div>'}</div>
+  <h2>Devices</h2>
+  <div class="panel"><div class="form"><p class="muted" style="margin:0 0 14px">Show a code to scan with your phone camera. It connects that phone to your sheet.</p>
+    <button class="btn" id="qrbtn">Connect another device</button></div></div>`;
 }
 
 function vPair(){
@@ -278,6 +281,22 @@ function editPay(row){
       <button class="btn primary" data-save="${row}">Save</button></div></div>`;
   m.hidden = false;
 }
+function loadQR(){
+  return window.QRCode ? Promise.resolve() : new Promise((res, rej) => { const t = document.createElement("script");
+    t.src = "https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"; t.onload = res; t.onerror = rej; document.head.appendChild(t); });
+}
+async function showQR(){
+  try{ await loadQR(); }catch(e){ toast("Couldn't load the code. Check your connection."); return; }
+  const raw = JSON.stringify({ u: store.get("api"), k: store.get("key") });
+  const link = location.origin + location.pathname + "#pair=" + btoa(raw).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+  const m = $("#sheet");
+  m.innerHTML = `<div class="sheet-card" role="dialog" aria-label="Connect another device"><div class="grab"></div>
+    <h3>Scan to connect</h3><div class="faint small">Point your phone camera here and open the link. Then in Chrome tap ⋮ and Install app.</div>
+    <div id="qr" style="background:#fff;padding:14px;border-radius:14px;width:max-content;margin:18px auto"></div>
+    <div class="actions"><button class="btn primary" data-close>Done</button></div></div>`;
+  m.hidden = false;
+  new QRCode($("#qr"), { text: link, width: 240, height: 240, correctLevel: QRCode.CorrectLevel.M });
+}
 const closeSheet = () => { $("#sheet").hidden = true; $("#sheet").innerHTML = ""; };
 async function savePay(row){
   const p = D.payments.find(x => x.row === row), e = Number($("#pe1").value), r = $("#pe2").value, d = $("#pe3").value;
@@ -305,6 +324,7 @@ document.addEventListener("click", async e => {
   if(ds.day){ calSel = ds.day; render(false); return; }
   if(ds.del){ if(confirm("Remove this day?")){ await call("deleteDay", +ds.del); toast("Removed"); } return; }
   if(ds.addday){ buzz(); if(await call("addDay", ds.addday, $("#dc").value, $("#dt").value, $("#dn").value)) toast(`Added to ${short(ds.addday)}`); return; }
+  if(b.id === "qrbtn"){ showQR(); return; }
   if(b.id === "logbtn"){ buzz(); if(await call("addLog", $("#lc").value, $("#li").value, Number($("#ln").value) || 1, $("#lnote").value, $("#ld").value)) toast("Logged"); return; }
 });
 addEventListener("resize", placePill);
