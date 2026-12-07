@@ -40,6 +40,7 @@ const tagCls = s => s === "Paid" || s === "Done" ? "t-good" : /overdue/i.test(s)
 const tag = s => s ? `<span class="tag ${tagCls(s)}">${esc(s.charAt(0) + s.slice(1).toLowerCase())}</span>` : "";
 const buzz = () => { try{ navigator.vibrate && navigator.vibrate(8); }catch(e){} };
 const plural = (n, a, b) => n === 1 ? a : b;
+const md = s => esc(s).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/\n/g, "<br>");
 function toast(t, undo){
   const e = $("#toast");
   undoFn = undo || null;
@@ -172,6 +173,37 @@ function plan(){
   }).filter(x => x.need > 0);
 }
 
+
+/* Plain suggestions from the data: what is behind, what is due, what is coming up. */
+function suggestions(max = 3){
+  if(!D) return [];
+  const out = [], tm = P(D.today), dow = tm.getDay();
+  const dWeek = Math.min(7, Math.max(1, 7 - Math.round((tm - P(D.weekStart)) / 864e5)));
+  const dMon = new Date(tm.getFullYear(), tm.getMonth() + 1, 0).getDate() - tm.getDate() + 1;
+  const inDays = n => iso(new Date(tm.getTime() + n * 864e5));
+  // overdue and near payments first: money matters most
+  D.payments.filter(p => p.status !== "Paid" && /overdue/i.test(p.status)).forEach(p =>
+    out.push({ w: 10, t: `**${p.client}** payment for ${p.month} is overdue. Send a polite reminder today.` }));
+  D.payments.filter(p => p.status !== "Paid" && !/overdue/i.test(p.status) && p.dueFrom >= D.today && p.dueFrom <= inDays(3)).forEach(p =>
+    out.push({ w: 8, t: `**${p.client}** pays ${p.dueFrom === D.today ? "today" : nice(p.dueFrom)}. A short reminder the day before helps.` }));
+  // days coming up
+  D.days.filter(d => d.date === inDays(1)).forEach(d =>
+    out.push({ w: 7, t: `**${d.client}** ${d.type.toLowerCase()} tomorrow. Plan it tonight${d.type === "Shoot day" ? " and charge your gear" : ""}.` }));
+  // pace on deliverables
+  D.week.filter(w => w.left > 0).forEach(w => {
+    const days = w.per === "week" ? dWeek : dMon, rate = w.left / days;
+    const unit = w.item.toLowerCase();
+    if(w.per === "week" && dWeek === 1) out.push({ w: 9, t: `Deadline is today: **${w.client}** still needs ${w.left} ${unit}.` });
+    else if(rate >= 1.5) out.push({ w: 6 + Math.min(2, rate / 2), t: `**${w.client}** needs ${w.left} ${unit} in ${days} days. Batch-make ${Math.ceil(rate * 2)} today so it doesn't pile up.` });
+    else if(w.per === "month" && w.done === 0 && tm.getDate() >= 5) out.push({ w: 6, t: `**${w.client}** has no ${unit} yet this month. About ${Math.ceil(w.left / Math.max(1, dMon / 7))} a week keeps it on track.` });
+  });
+  // light-touch habits
+  const total = D.week.reduce((a, w) => a + w.left, 0);
+  if(total === 0) out.push({ w: 3, t: "Everything is posted. Use the spare time to get ahead on next week's content." });
+  else if(dow === 6 || dow === 0) out.push({ w: 2, t: "Start of the week: plan which posts go out on which day, then tick them off here." });
+  return out.sort((a, b) => b.w - a.w).slice(0, max).map(x => x.t);
+}
+
 /* ---------- views ---------- */
 function ctr(w, idp){
   const k = slug(w.client + "-" + w.item);
@@ -212,6 +244,7 @@ function vWeek(){
     <p class="hero-s">${sub}</p>
     ${quiet ? `<p class="nudge">${lastLog ? `Nothing logged since ${DOW[P(lastLog.date).getDay()]} ${short(lastLog.date)}.` : "Nothing logged yet."} Tap + as you post, or catch up on the Log tab.</p>` : ""}
   </section>
+  ${(sg => sg.length ? `<div class="panel tips"><div class="tips-h">Suggestions</div>${sg.map(x => `<p>${md(x)}</p>`).join("")}<button class="chip" data-goto="chat">Ask Atlas</button></div>` : "")(suggestions(3))}
   ${pl.length ? `<h2>Today <span class="aside">${doneToday} of ${doneToday + todo} done</span></h2>
   <div class="panel">${pl.map(w => `<div class="del today ${w.dt >= w.need ? "ok" : ""}">
       <div class="nm">${sw(w.client)}<div><span class="what">${esc(w.client)}</span> <span class="muted">${esc(w.item.toLowerCase())}</span>
@@ -338,6 +371,8 @@ function vPair(){
   </section>`;
 }
 
+const VIEWS = {week: vWeek, pay: vPay, cal: vCal, log: vLog}, afterRender = [];
+
 /* ---------- render & motion ---------- */
 function fillBars(animate){
   const bars = document.querySelectorAll(".track i[data-w]");
@@ -385,7 +420,7 @@ function render(animate){
   if(!D){ v.innerHTML = stale ? '<section class="pair"><h1 class="page-t">Can\'t load</h1><p>Atlas couldn\'t reach your sheet. Check your connection and tap refresh.</p></section>' : ""; return; }
   $("#date").textContent = nice(D.today);
   const keep = tab === "log" ? { c: $("#lc") && $("#lc").value } : null;
-  v.innerHTML = ({week: vWeek, pay: vPay, cal: vCal, log: vLog})[tab]();
+  v.innerHTML = VIEWS[tab]();
   if(keep && keep.c && $("#lc")){ $("#lc").value = keep.c; fillItems(); }
   v.classList.remove("enter");
   if(animate){ void v.offsetWidth; v.classList.add("enter"); countUp(); }
@@ -393,6 +428,7 @@ function render(animate){
   placePill();
   bumpIds.forEach(id => { const el = document.getElementById(id); if(el){ el.classList.remove("bump"); void el.offsetWidth; el.classList.add("bump"); } });
   bumpIds = [];
+  afterRender.forEach(f => f());
 }
 /* Re-render after background syncs, but never under someone's fingers. */
 function softRender(){
@@ -475,6 +511,8 @@ document.addEventListener("click", async e => {
   if(ds.del){ if(confirm("Remove this day?") && await direct("deleteDay", +ds.del)) toast("Removed"); return; }
   if(ds.addday){ buzz(); if(await direct("addDay", ds.addday, $("#dc").value, $("#dt").value, $("#dn").value)) toast(`Added to ${short(ds.addday)}`); return; }
   if(ds.install !== undefined){ if(installEvt){ installEvt.prompt(); const r = await installEvt.userChoice.catch(() => null); if(r && r.outcome === "accepted") installEvt = null; render(false); } return; }
+  if(ds.goto){ tab = ds.goto; render(true); return; }
+  if(ds.theme !== undefined){ toggleTheme(); return; }
   if(b.id === "qrbtn"){ showQR(); return; }
   if(b.id === "logbtn"){
     const n = Math.round(Number($("#ln").value)) || 1, c = $("#lc").value, item = $("#li").value, date = $("#ld").value || D.today;
@@ -491,6 +529,26 @@ document.addEventListener("visibilitychange", () => { if(!document.hidden && pai
 setInterval(() => { if(!document.hidden && paired()) sync(); }, 5 * 60 * 1000);
 addEventListener("beforeinstallprompt", e => { e.preventDefault(); installEvt = e; if(D) softRender(); });
 addEventListener("appinstalled", () => { installEvt = null; if(D) softRender(); });
+
+/* ---------- day / night ---------- */
+function applyTheme(){
+  const pref = store.get("theme") || "auto";
+  const t = pref === "auto" ? (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark") : pref;
+  document.documentElement.dataset.theme = t;
+  const m = document.querySelector('meta[name="theme-color"]'); if(m) m.content = t === "light" ? "#F2EFE8" : "#0B0D11";
+  return t;
+}
+function toggleTheme(){
+  const now = document.documentElement.dataset.theme;
+  store.set("theme", now === "light" ? "dark" : "light"); buzz();
+  document.documentElement.classList.add("theming");
+  applyTheme(); toast(document.documentElement.dataset.theme === "light" ? "Day mode" : "Night mode");
+  setTimeout(() => document.documentElement.classList.remove("theming"), 500);
+}
+matchMedia("(prefers-color-scheme: light)").addEventListener("change", applyTheme);
+/* the globe leans a little toward the pointer on PCs */
+addEventListener("pointermove", e => { if(e.pointerType !== "mouse") return; const x = e.clientX / innerWidth - .5, y = e.clientY / innerHeight - .5;
+  document.documentElement.style.setProperty("--tx", (x * 10).toFixed(2) + "deg"); document.documentElement.style.setProperty("--ty", (-y * 10).toFixed(2) + "deg"); }, { passive: true });
 
 /* ---------- boot ---------- */
 (async function boot(){
