@@ -175,12 +175,28 @@ select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/
 /* toast */
 #toast{position:fixed;left:50%;bottom:calc(96px + env(safe-area-inset-bottom));z-index:40;transform:translate(-50%,20px);opacity:0;background:var(--bone);color:var(--on-bone);font-weight:700;padding:11px 18px;border-radius:14px;font-size:14px;white-space:nowrap;transition:transform .35s var(--spring),opacity .2s;pointer-events:none}
 #toast.on{transform:translate(-50%,0);opacity:1}
+#toast.act{pointer-events:auto;display:flex;align-items:center;gap:14px;padding:8px 8px 8px 18px}
+#toast #undo{font-weight:800;padding:6px 12px;border-radius:10px;background:rgba(11,13,17,.1)}
+#toast:not(.on){pointer-events:none}
 
 /* pairing / empty */
 .pair{padding:40px 0}
 .pair p{color:var(--ink-2);max-width:30em}
+.nudge{font-size:13.5px;color:var(--warn);font-weight:600;margin:10px 0 0;max-width:34em}
+.syncbar{max-width:640px;margin:6px auto 0;padding:0 20px;display:flex;align-items:center;gap:10px;font-size:13px;font-weight:600;color:var(--warn)}
+.syncbar[hidden]{display:none}
+.syncbar span{flex:1}
+.syncbar .btn{padding:6px 10px;font-size:13px;color:var(--ink)}
+.del.today .nm{display:flex;align-items:flex-start;gap:10px}
+.del.today .nm .sw{margin-top:6px}
+.del.today .what{font-weight:700}
+.del.today.ok .what,.del.today.ok .muted{color:var(--ink-3)}
+.del.today.ok .ctr .n{color:var(--good)}
+.install{display:flex;align-items:center;gap:12px;padding:16px 18px;margin:14px 0}
+.install .it{font-weight:800;font-stretch:110%}
 .offline{font-size:12.5px;color:var(--warn);font-weight:600;padding:6px 0 0}
 
 @media (min-width:700px){.hero-n{font-size:150px}}
 @media (max-width:370px){.hero-n{font-size:92px}.figs{grid-template-columns:1fr 1fr}.figs .fig:first-child{grid-column:1/-1;border-bottom:1px solid var(--line)}.figs .fig:nth-child(2){border-left:0}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:.01ms!important;animation-delay:0s!important;transition-duration:.01ms!important}}
+.panel > .del:first-child{border-top:0}

@@ -1,6 +1,8 @@
 /* Atlas — installable app. Data lives in the owner's Google Sheet and is reached
    through a private Apps Script endpoint. The endpoint URL and key arrive once per
-   device through a pairing link (#pair=...) and are kept only on that device. */
+   device through a pairing link (#pair=...) and are kept only on that device.
+   Every change is written to a local outbox first, so a tap is never lost when the
+   phone is offline or the sheet is slow; the outbox syncs in order as soon as it can. */
 "use strict";
 const PALETTE = ["#5B8FD9", "#4FB286", "#CF8B2E", "#C266B2", "#8A93A6"];
 const DOW = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
@@ -10,21 +12,26 @@ const I = {
   plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
   minus: '<svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>',
   prev: '<svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>',
-  next: '<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>'
+  next: '<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>',
+  check: '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>'
 };
 const store = {
   get(k){ try{ return localStorage.getItem("atlas." + k); }catch(e){ return null; } },
   set(k, v){ try{ localStorage.setItem("atlas." + k, v); }catch(e){} }
 };
 
-let D = null, tab = "week", busy = false, calMonth = null, calSel = null, payFilter = "due", stale = false;
+/* S = last data from the sheet. D = S with unsynced changes applied (what the screens show). */
+let S = null, D = null, tab = "week", calMonth = null, calSel = null, payFilter = "due", stale = false;
+let installEvt = null, undoFn = null, bumpIds = [];
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const slug = s => String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-");
 const money = n => "৳" + Math.round(n || 0).toLocaleString("en-IN");
 const P = s => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
 const iso = d => `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
 const nice = s => { if(!s) return ""; const d = P(s); return `${DOW[d.getDay()]} ${d.getDate()} ${MON[d.getMonth()]}`; };
 const short = s => { if(!s) return ""; const d = P(s); return `${d.getDate()} ${MON[d.getMonth()]}`; };
+const clock = ms => { const d = new Date(ms); return `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2,"0")} ${d.getHours() < 12 ? "am" : "pm"}`; };
 const clients = () => D ? [...new Set([...D.week.map(w => w.client), ...D.payments.map(p => p.client)])] : [];
 const color = c => { const i = clients().indexOf(c); return PALETTE[i < 0 ? PALETTE.length - 1 : Math.min(i, PALETTE.length - 1)]; };
 const weekly = () => (D && D.weekly) || [];
@@ -32,7 +39,15 @@ const sw = c => `<span class="sw" style="background:${color(c)}"></span>`;
 const tagCls = s => s === "Paid" || s === "Done" ? "t-good" : /overdue/i.test(s) ? "t-bad" : s === "Due soon" || s === "Behind" ? "t-warn" : "t-none";
 const tag = s => s ? `<span class="tag ${tagCls(s)}">${esc(s.charAt(0) + s.slice(1).toLowerCase())}</span>` : "";
 const buzz = () => { try{ navigator.vibrate && navigator.vibrate(8); }catch(e){} };
-function toast(t){ const e = $("#toast"); e.textContent = t; e.classList.add("on"); clearTimeout(e._t); e._t = setTimeout(() => e.classList.remove("on"), 1900); }
+const plural = (n, a, b) => n === 1 ? a : b;
+function toast(t, undo){
+  const e = $("#toast");
+  undoFn = undo || null;
+  e.innerHTML = `<span>${esc(t)}</span>${undo ? '<button id="undo">Undo</button>' : ""}`;
+  e.classList.toggle("act", !!undo);
+  e.classList.add("on"); clearTimeout(e._t);
+  e._t = setTimeout(() => { e.classList.remove("on"); undoFn = null; }, undo ? 4000 : 1900);
+}
 
 /* ---------- pairing ---------- */
 (function pairFromLink(){
@@ -47,42 +62,140 @@ function toast(t){ const e = $("#toast"); e.textContent = t; e.classList.add("on
 const paired = () => !!(store.get("api") && store.get("key"));
 
 /* ---------- server ---------- */
+function netErr(){ const e = new Error("network"); e.net = true; return e; }
 async function api(fn, ...args){
-  const res = await fetch(store.get("api"), {
-    method: "POST", redirect: "follow",
-    headers: { "Content-Type": "text/plain;charset=utf-8" },
-    body: JSON.stringify({ key: store.get("key"), fn, args })
-  });
-  const j = await res.json();
+  const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 25000);
+  let j;
+  try{
+    const res = await fetch(store.get("api"), {
+      method: "POST", redirect: "follow", signal: ctl.signal,
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({ key: store.get("key"), fn, args })
+    });
+    j = await res.json();
+  }catch(e){ throw netErr(); }
+  finally{ clearTimeout(to); }
   if(!j.ok) throw new Error(j.error || "Request failed");
   return j.data;
 }
-async function call(fn, ...args){
-  if(busy) return false;
-  busy = true; $("#refresh").classList.add("spin");
-  try{
-    D = await api(fn, ...args); stale = false;
-    store.set("data", JSON.stringify(D));
-    render(false);
-    return true;
-  }catch(e){
-    toast(navigator.onLine ? "Couldn't reach your sheet. Try again." : "You're offline. Showing your last data.");
-    stale = true; render(false);
-    return false;
-  }finally{
-    busy = false; $("#refresh").classList.remove("spin");
-  }
+
+/* ---------- outbox: every change is saved here first, then sent in order ---------- */
+const OB = {
+  get(){ try{ return JSON.parse(store.get("outbox") || "[]"); }catch(e){ return []; } },
+  set(l){ store.set("outbox", JSON.stringify(l)); }
+};
+let sendingId = null, syncP = null, syncTimer = null;
+function enqueue(fn, args){
+  const l = OB.get(), last = l[l.length - 1];
+  // Quick taps on the same deliverable merge into one row in the sheet.
+  if(fn === "addLog" && last && last.id !== sendingId && last.fn === "addLog" && !last.args[3] && !args[3] &&
+     last.args[0] === args[0] && last.args[1] === args[1] && last.args[4] === args[4]){
+    last.args[2] += args[2];
+    if(!last.args[2]) l.pop();
+  } else l.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), fn, args });
+  OB.set(l);
 }
-const load = () => call("getData");
+function scheduleSync(ms){ clearTimeout(syncTimer); syncTimer = setTimeout(() => sync(), ms); }
+function sync(fetchFresh = true){
+  if(!paired()) return Promise.resolve(false);
+  if(syncP) return syncP.then(() => OB.get().length ? sync(false) : !stale);
+  clearTimeout(syncTimer);
+  syncP = runSync(fetchFresh).finally(() => { syncP = null; });
+  return syncP;
+}
+async function runSync(fetchFresh){
+  $("#refresh").classList.add("spin");
+  let sent = false, ok = true;
+  try{
+    for(;;){
+      const job = OB.get()[0]; if(!job) break;
+      sendingId = job.id;
+      try{ S = await api(job.fn, ...job.args); sent = true; }
+      catch(e){
+        if(e.net || /not connected/i.test(e.message)){ ok = false; if(!e.net) toast("This device needs reconnecting."); break; }
+        toast("Couldn't save one change: " + e.message);       // the sheet refused it; drop it so the rest can go
+      }
+      finally{ sendingId = null; }
+      OB.set(OB.get().filter(x => x.id !== job.id));
+    }
+    if(ok && !sent && fetchFresh) S = await api("getData");
+  }catch(e){ ok = false; }
+  if(ok){ stale = false; store.set("data", JSON.stringify(S)); store.set("synced", String(Date.now())); }
+  else { stale = true; if(OB.get().length) scheduleSync(30000); }
+  $("#refresh").classList.remove("spin");
+  softRender();
+  return ok;
+}
+/* Changes that point at a row number (payments, days) are only sent while online. */
+async function direct(fn, ...args){
+  if(!navigator.onLine){ toast("You're offline. Try again when you're connected."); return false; }
+  enqueue(fn, args); render(false);
+  return sync(false);
+}
+
+/* S plus whatever is still waiting in the outbox. */
+function derive(src){
+  if(!src) return null;
+  const d = JSON.parse(JSON.stringify(src)), now = iso(new Date());
+  if(now > d.today) d.today = now;                      // cached data from an earlier day
+  d.pending = 0;
+  const mon = d.today.slice(0, 7);
+  OB.get().forEach(j => {
+    d.pending++;
+    if(j.fn === "addLog"){
+      const [c, item, n, note, date] = j.args;
+      const w = d.week.find(x => x.client === c && x.item === item);
+      if(w && (w.per === "week" ? date >= d.weekStart : date.slice(0, 7) === mon)){
+        w.done = Math.max(0, w.done + n); w.left = Math.max(0, w.target - w.done);
+        if(!w.left) w.status = "Done"; else if(w.status === "Done") w.status = "";
+      }
+      d.log.unshift({ date, client: c, item, count: n, note, pending: true });
+    } else if(j.fn === "markPaid"){
+      const p = d.payments.find(x => x.row === j.args[0]);
+      if(p){ p.received = j.args[1] === "" ? p.expected : Number(j.args[1]); p.paidOn = j.args[2]; p.status = "Paid"; }
+    }
+  });
+  return d;
+}
+
+/* What to post today to finish on time: weekly items spread to Friday, monthly items to month end. */
+function plan(){
+  const tm = P(D.today);
+  const dWeek = Math.min(7, Math.max(1, 7 - Math.round((tm - P(D.weekStart)) / 864e5)));
+  const dMon = new Date(tm.getFullYear(), tm.getMonth() + 1, 0).getDate() - tm.getDate() + 1;
+  const today = {};
+  D.log.filter(l => l.date === D.today).forEach(l => { const k = l.client + "|" + l.item; today[k] = (today[k] || 0) + l.count; });
+  return D.week.map(w => {
+    const dt = Math.max(0, today[w.client + "|" + w.item] || 0);
+    const need = Math.ceil((w.left + dt) / (w.per === "week" ? dWeek : dMon));
+    return { ...w, dt, need };
+  }).filter(x => x.need > 0);
+}
 
 /* ---------- views ---------- */
+function ctr(w, idp){
+  const k = slug(w.client + "-" + w.item);
+  return `<div class="ctr"><button class="step" data-log="${esc(w.client)}|${esc(w.item)}|-1" aria-label="Undo one ${esc(w.item)}">${I.minus}</button>
+    <span class="n num" id="${idp}-${k}">${idp === "t" ? Math.min(w.dt, w.need) : w.done}<span>/${idp === "t" ? w.need : w.target}</span></span>
+    <button class="step add" data-log="${esc(w.client)}|${esc(w.item)}|1" data-k="${k}" aria-label="Posted one ${esc(w.client)} ${esc(w.item)}">${I.plus}</button></div>`;
+}
+function installCard(){
+  if(!installEvt) return "";
+  return `<div class="panel install"><div class="grow"><div class="it">Install Atlas</div><div class="faint small">Opens from its own icon, works offline.</div></div>
+    <button class="btn" data-install>Install</button></div>`;
+}
+
 function vWeek(){
   const t = D.today, tm = P(t), by = {};
   D.week.forEach(w => (by[w.client] = by[w.client] || []).push(w));
   const left = D.week.filter(w => w.per === "week").reduce((a, w) => a + w.left, 0);
-  const daysLeft = Math.max(1, 7 - Math.round((tm - P(D.weekStart)) / 864e5));
+  const daysLeft = Math.min(7, Math.max(1, 7 - Math.round((tm - P(D.weekStart)) / 864e5)));
+  const pl = plan(), todo = pl.reduce((a, x) => a + Math.max(0, x.need - x.dt), 0), doneToday = pl.reduce((a, x) => a + Math.min(x.dt, x.need), 0);
   const sub = left === 0 ? "Everything for this week is posted." :
-    daysLeft === 1 ? "Today is the last day before Friday's deadline." : `${daysLeft} days until Friday's deadline.`;
+    (daysLeft === 1 ? "Friday's deadline is today. " : `${daysLeft} days until Friday's deadline. `) +
+    (todo ? `Post ${todo} today to stay on pace.` : "You're on pace for today.");
+  const lastLog = D.log.find(l => !l.pending && l.count > 0) || D.log.find(l => l.count > 0);
+  const quiet = left > 0 && (!lastLog || (tm - P(lastLog.date)) / 864e5 >= 2);
 
   const monthKey = MON[tm.getMonth()] + " " + tm.getFullYear();
   const mp = D.payments.filter(p => p.month === monthKey);
@@ -95,10 +208,15 @@ function vWeek(){
   return `
   <section class="hero">
     <span class="hero-n num" data-count="${left}">${left}</span>
-    <p class="hero-l">${left === 1 ? "post" : "posts"} left this week</p>
+    <p class="hero-l">${plural(left, "post", "posts")} left this week</p>
     <p class="hero-s">${sub}</p>
-    ${stale ? '<p class="offline">Showing your last saved data.</p>' : ""}
+    ${quiet ? `<p class="nudge">${lastLog ? `Nothing logged since ${DOW[P(lastLog.date).getDay()]} ${short(lastLog.date)}.` : "Nothing logged yet."} Tap + as you post, or catch up on the Log tab.</p>` : ""}
   </section>
+  ${pl.length ? `<h2>Today <span class="aside">${doneToday} of ${doneToday + todo} done</span></h2>
+  <div class="panel">${pl.map(w => `<div class="del today ${w.dt >= w.need ? "ok" : ""}">
+      <div class="nm">${sw(w.client)}<div><span class="what">${esc(w.client)}</span> <span class="muted">${esc(w.item.toLowerCase())}</span>
+        <div class="per">${w.left} left this ${w.per === "week" ? "week" : "month"}</div></div></div>
+      ${ctr(w, "t")}</div>`).join("")}</div>` : ""}
   <h2>Progress <span class="aside">week from ${short(D.weekStart)}</span></h2>
   <div class="panel clients">${Object.entries(by).map(([c, items]) => {
     const d = items.reduce((a, w) => a + Math.min(w.done, w.target), 0), tg = items.reduce((a, w) => a + w.target, 0);
@@ -115,14 +233,13 @@ function vWeek(){
     <span class="amt num">${money(p.expected - p.received)}</span><button class="btn" data-paid="${p.row}">Paid</button></div>`).join("")}</div>` : ""}
   ${up.length ? `<h2>Next 7 days</h2><div class="panel">${up.map(d => `<div class="row"><span class="when">${d.date === t ? "Today" : nice(d.date)}</span>${sw(d.client)}
     <span class="grow">${esc(d.client)} <span class="muted">${esc(d.type.toLowerCase())}</span>${d.note ? ` <span class="faint small">${esc(d.note)}</span>` : ""}</span></div>`).join("")}</div>` : ""}
-  <h2>Deliverables</h2>
+  <h2>All deliverables</h2>
   <div class="panel">${Object.entries(by).map(([c, items]) => `<div class="grp">${sw(c)}${esc(c)}</div>
-    ${items.map((w, j) => `<div class="del">
+    ${items.map(w => `<div class="del">
       <div><span class="what">${esc(w.item)}</span> <span class="per">per ${w.per === "week" ? "week" : "month"}</span>${w.status === "Behind" || w.status === "Done" ? tag(w.status) : ""}</div>
-      <div class="ctr"><button class="step" data-log="${esc(c)}|${esc(w.item)}|-1" aria-label="Undo one ${esc(w.item)}">${I.minus}</button>
-        <span class="n num" id="n-${esc(c)}-${j}">${w.done}<span>/${w.target}</span></span>
-        <button class="step add" data-log="${esc(c)}|${esc(w.item)}|1" data-n="n-${esc(c)}-${j}" aria-label="Posted one ${esc(w.item)}">${I.plus}</button></div>
-      <div class="track"><i data-w="${w.target ? Math.min(1, w.done/w.target) : 0}" style="background:${color(c)}"></i></div></div>`).join("")}`).join("")}</div>`;
+      ${ctr(w, "n")}
+      <div class="track"><i data-w="${w.target ? Math.min(1, w.done/w.target) : 0}" style="background:${color(c)}"></i></div></div>`).join("")}`).join("")}</div>
+  ${installCard()}`;
 }
 
 function vPay(){
@@ -184,28 +301,32 @@ function vCal(){
   </div>`;
 }
 
+const itemsFor = c => [...new Set(D.week.filter(w => w.client === c).map(w => w.item))];
 function vLog(){
-  const items = [...new Set(D.week.map(w => w.item))];
+  const cs = [...new Set(D.week.map(w => w.client))];
+  const synced = Number(store.get("synced")) || 0;
   return `<h1 class="page-t">Log posts</h1>
   <p class="muted" style="margin:-6px 0 16px">For catching up on several posts at once, or a past date.</p>
   <div class="panel"><div class="form">
     <div class="fields" style="margin-top:0">
-      <label>Client<select id="lc">${clients().map(c => `<option>${esc(c)}</option>`).join("")}</select></label>
-      <label>Deliverable<select id="li">${items.map(i => `<option>${esc(i)}</option>`).join("")}</select></label>
+      <label>Client<select id="lc">${cs.map(c => `<option>${esc(c)}</option>`).join("")}</select></label>
+      <label>Deliverable<select id="li">${itemsFor(cs[0]).map(i => `<option>${esc(i)}</option>`).join("")}</select></label>
     </div>
     <div class="fields">
       <label style="flex:0 0 100px;min-width:100px">How many<input id="ln" type="number" value="1" min="1" inputmode="numeric"></label>
-      <label>Date<input id="ld" type="date" value="${D.today}"></label>
+      <label>Date<input id="ld" type="date" value="${D.today}" max="${D.today}"></label>
     </div>
     <div class="fields"><label>Note<input id="lnote" placeholder="Optional"></label></div>
     <button class="btn primary" style="margin-top:16px" id="logbtn">Log posts</button>
   </div></div>
   <h2>Recent</h2>
   <div class="panel">${D.log.length ? D.log.map(l => `<div class="row"><span class="when">${nice(l.date)}</span>${sw(l.client)}
-    <span class="grow">${esc(l.client)} <span class="muted">${l.count > 0 ? "+" : ""}${l.count} ${esc(l.item.toLowerCase())}</span>${l.note ? ` <span class="faint small">${esc(l.note)}</span>` : ""}</span></div>`).join("")
+    <span class="grow">${esc(l.client)} <span class="muted">${l.count > 0 ? "+" : ""}${l.count} ${esc(l.item.toLowerCase())}</span>${l.note ? ` <span class="faint small">${esc(l.note)}</span>` : ""}${l.pending ? ' <span class="tag t-warn">Waiting to sync</span>' : ""}</span></div>`).join("")
     : '<div class="row muted">Nothing logged yet. Tap + on the Week tab when you post.</div>'}</div>
-  <h2>Devices</h2>
-  <div class="panel"><div class="form"><p class="muted" style="margin:0 0 14px">Show a code to scan with your phone camera. It connects that phone to your sheet.</p>
+  <h2>This device</h2>
+  ${installCard()}
+  <div class="panel"><div class="form"><p class="muted" style="margin:0 0 14px">${synced ? `Last synced with your sheet ${new Date(synced).toDateString() === new Date().toDateString() ? "at " + clock(synced) : "on " + short(iso(new Date(synced)))}.` : "Not synced yet."}
+    ${D.pending ? ` ${D.pending} ${plural(D.pending, "change is", "changes are")} saved here and will sync when you're online.` : ""}</p>
     <button class="btn" id="qrbtn">Connect another device</button></div></div>`;
 }
 
@@ -213,6 +334,7 @@ function vPair(){
   return `<section class="pair">
     <h1 class="page-t">Connect this device</h1>
     <p>Open your private setup link on this phone or PC. It connects Atlas to your sheet once, and after that it opens straight away.</p>
+    <p>Already have Atlas on another device? Open its Log tab and tap <b>Connect another device</b>, then scan the code with this phone.</p>
   </section>`;
 }
 
@@ -242,33 +364,60 @@ function placePill(){
   const on = seg.querySelector("button.on"), pill = seg.querySelector(".pill");
   pill.style.width = on.offsetWidth + "px"; pill.style.transform = `translateX(${on.offsetLeft - 4}px)`;
 }
+function renderSync(){
+  const el = $("#sync"); if(!el) return;
+  const n = D ? D.pending : 0;
+  const synced = Number(store.get("synced")) || 0;
+  let msg = "";
+  if(n && stale) msg = `${n} ${plural(n, "change", "changes")} saved on this device. ${navigator.onLine ? "Retrying soon." : "They'll sync when you're back online."}`;
+  else if(n) msg = "Syncing…";
+  else if(stale) msg = navigator.onLine ? "Couldn't reach your sheet." : `You're offline.${synced ? " Showing data from " + (new Date(synced).toDateString() === new Date().toDateString() ? clock(synced) : short(iso(new Date(synced)))) + "." : ""}`;
+  el.innerHTML = msg ? `<span>${esc(msg)}</span>${stale && navigator.onLine ? '<button class="btn ghost" data-retry>Try again</button>' : ""}` : "";
+  el.hidden = !msg || !paired();
+}
 function render(animate){
   document.querySelectorAll(".tabs button").forEach(b => b.classList.toggle("on", b.dataset.t === tab));
   const v = $("#view");
+  D = derive(S);
+  renderSync();
   if(!paired()){ v.innerHTML = vPair(); $("#tabs").hidden = true; return; }
   $("#tabs").hidden = false;
-  if(!D){ v.innerHTML = ""; return; }
+  if(!D){ v.innerHTML = stale ? '<section class="pair"><h1 class="page-t">Can\'t load</h1><p>Atlas couldn\'t reach your sheet. Check your connection and tap refresh.</p></section>' : ""; return; }
   $("#date").textContent = nice(D.today);
+  const keep = tab === "log" ? { c: $("#lc") && $("#lc").value } : null;
   v.innerHTML = ({week: vWeek, pay: vPay, cal: vCal, log: vLog})[tab]();
+  if(keep && keep.c && $("#lc")){ $("#lc").value = keep.c; fillItems(); }
   v.classList.remove("enter");
   if(animate){ void v.offsetWidth; v.classList.add("enter"); countUp(); }
   fillBars(animate);
   placePill();
+  bumpIds.forEach(id => { const el = document.getElementById(id); if(el){ el.classList.remove("bump"); void el.offsetWidth; el.classList.add("bump"); } });
+  bumpIds = [];
+}
+/* Re-render after background syncs, but never under someone's fingers. */
+function softRender(){
+  const a = document.activeElement;
+  const typing = a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName);
+  if(typing || !$("#sheet").hidden){ D = derive(S); renderSync(); return; }
+  render(false);
+}
+function fillItems(){
+  const li = $("#li"), c = $("#lc"); if(!li || !c) return;
+  const cur = li.value;
+  li.innerHTML = itemsFor(c.value).map(i => `<option>${esc(i)}</option>`).join("");
+  if(itemsFor(c.value).includes(cur)) li.value = cur;
 }
 
 /* ---------- actions ---------- */
-function logIt(c, item, n, numId){
+function logIt(c, item, n, k, quiet){
   buzz();
   const w = D.week.find(x => x.client === c && x.item === item);
-  if(w){ w.done = Math.max(0, w.done + n); w.left = Math.max(0, w.target - w.done); }
-  if(numId){ const el = document.getElementById(numId); if(el){ el.innerHTML = `${w.done}<span>/${w.target}</span>`; el.classList.remove("bump"); void el.offsetWidth; el.classList.add("bump"); } }
-  toast(n > 0 ? `Logged one ${c} ${item.toLowerCase()}` : `Removed one ${c} ${item.toLowerCase()}`);
-  queue.push(["addLog", c, item, n, "", ""]); flush();
-}
-const queue = [];
-async function flush(){
-  if(busy || !queue.length) { if(queue.length) setTimeout(flush, 300); return; }
-  const job = queue.shift(); await call(...job); if(queue.length) flush();
+  if(n < 0 && w && w.done <= 0){ toast(`No ${item.toLowerCase()} logged to undo`); return; }
+  enqueue("addLog", [c, item, n, "", iso(new Date())]);
+  if(k) bumpIds = ["t-" + k, "n-" + k];
+  render(false);
+  if(!quiet) toast(n > 0 ? `Logged one ${c} ${item.toLowerCase()}` : `Removed one ${c} ${item.toLowerCase()}`, n > 0 ? () => logIt(c, item, -n, k, true) : null);
+  scheduleSync(1200);
 }
 function editPay(row){
   const p = D.payments.find(x => x.row === row), m = $("#sheet");
@@ -301,8 +450,8 @@ const closeSheet = () => { $("#sheet").hidden = true; $("#sheet").innerHTML = ""
 async function savePay(row){
   const p = D.payments.find(x => x.row === row), e = Number($("#pe1").value), r = $("#pe2").value, d = $("#pe3").value;
   closeSheet();
-  if(e !== p.expected) await call("setExpected", row, e);
-  if(r !== "") await call("markPaid", row, Number(r), d);
+  if(e !== p.expected && !(await direct("setExpected", row, e))) return;
+  if(r !== ""){ enqueue("markPaid", [row, Number(r), d]); render(false); sync(false); }
   toast("Saved");
 }
 
@@ -312,31 +461,44 @@ document.addEventListener("click", async e => {
   if(b.id === "sheet"){ if(e.target === b) closeSheet(); return; }
   const ds = b.dataset;
   if(b.closest("#tabs")){ if(ds.t && ds.t !== tab){ buzz(); tab = ds.t; render(true); window.scrollTo({top: 0}); } return; }
-  if(b.id === "refresh"){ if(paired()){ await load(); if(!stale) toast("Up to date"); } return; }
-  if(ds.log){ const [c, item, n] = ds.log.split("|"); logIt(c, item, Number(n), ds.n); return; }
-  if(ds.paid){ buzz(); const p = D.payments.find(x => x.row === +ds.paid); if(await call("markPaid", +ds.paid, "", D.today)) toast(`${p.client} marked paid`); return; }
+  if(b.id === "undo"){ const f = undoFn; undoFn = null; $("#toast").classList.remove("on"); if(f){ f(); toast("Undone"); } return; }
+  if(b.id === "refresh" || ds.retry !== undefined){ if(paired()){ if(await sync()) toast("Up to date"); else toast(navigator.onLine ? "Couldn't reach your sheet. Try again." : "You're offline. Your changes are saved here."); } return; }
+  if(ds.log){ const [c, item, n] = ds.log.split("|"); logIt(c, item, Number(n), ds.k); return; }
+  if(ds.paid){ buzz(); const p = D.payments.find(x => x.row === +ds.paid); enqueue("markPaid", [+ds.paid, "", D.today]); render(false); toast(`${p.client} marked paid`); sync(false); return; }
   if(ds.edit){ editPay(+ds.edit); return; }
   if(ds.close !== undefined){ closeSheet(); return; }
   if(ds.save){ savePay(+ds.save); return; }
-  if(ds.unpaid){ closeSheet(); await call("clearPaid", +ds.unpaid); toast("Marked unpaid"); return; }
+  if(ds.unpaid){ closeSheet(); if(await direct("clearPaid", +ds.unpaid)) toast("Marked unpaid"); return; }
   if(ds.f){ payFilter = ds.f; document.querySelectorAll("#seg button").forEach(x => x.classList.toggle("on", x === b)); placePill(); setTimeout(() => render(false), 180); return; }
   if(ds.mon){ calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() + Number(ds.mon), 1); render(false); return; }
   if(ds.day){ calSel = ds.day; render(false); return; }
-  if(ds.del){ if(confirm("Remove this day?")){ await call("deleteDay", +ds.del); toast("Removed"); } return; }
-  if(ds.addday){ buzz(); if(await call("addDay", ds.addday, $("#dc").value, $("#dt").value, $("#dn").value)) toast(`Added to ${short(ds.addday)}`); return; }
+  if(ds.del){ if(confirm("Remove this day?") && await direct("deleteDay", +ds.del)) toast("Removed"); return; }
+  if(ds.addday){ buzz(); if(await direct("addDay", ds.addday, $("#dc").value, $("#dt").value, $("#dn").value)) toast(`Added to ${short(ds.addday)}`); return; }
+  if(ds.install !== undefined){ if(installEvt){ installEvt.prompt(); const r = await installEvt.userChoice.catch(() => null); if(r && r.outcome === "accepted") installEvt = null; render(false); } return; }
   if(b.id === "qrbtn"){ showQR(); return; }
-  if(b.id === "logbtn"){ buzz(); if(await call("addLog", $("#lc").value, $("#li").value, Number($("#ln").value) || 1, $("#lnote").value, $("#ld").value)) toast("Logged"); return; }
+  if(b.id === "logbtn"){
+    const n = Math.round(Number($("#ln").value)) || 1, c = $("#lc").value, item = $("#li").value, date = $("#ld").value || D.today;
+    buzz(); enqueue("addLog", [c, item, n, $("#lnote").value.trim(), date]);
+    document.activeElement && document.activeElement.blur();
+    render(false); toast(`Logged ${n} ${c} ${item.toLowerCase()}`); sync(false); return;
+  }
 });
+document.addEventListener("change", e => { if(e.target.id === "lc") fillItems(); });
 addEventListener("resize", placePill);
-document.addEventListener("visibilitychange", () => { if(!document.hidden && paired()) load(); });
+addEventListener("online", () => { renderSync(); sync(); });
+addEventListener("offline", renderSync);
+document.addEventListener("visibilitychange", () => { if(!document.hidden && paired()) sync(); });
+setInterval(() => { if(!document.hidden && paired()) sync(); }, 5 * 60 * 1000);
+addEventListener("beforeinstallprompt", e => { e.preventDefault(); installEvt = e; if(D) softRender(); });
+addEventListener("appinstalled", () => { installEvt = null; if(D) softRender(); });
 
 /* ---------- boot ---------- */
 (async function boot(){
   const t0 = performance.now();
   const cached = store.get("data");
-  if(cached){ try{ D = JSON.parse(cached); }catch(e){} }
-  const fresh = paired() ? (D ? (load(), null) : load()) : null;
-  if(fresh) await Promise.race([fresh, new Promise(r => setTimeout(r, 4000))]);
+  if(cached){ try{ S = JSON.parse(cached); }catch(e){} }
+  const fresh = paired() ? sync() : null;
+  if(fresh && !S) await Promise.race([fresh, new Promise(r => setTimeout(r, 4000))]);
   const wait = Math.max(0, 1100 - (performance.now() - t0));
   setTimeout(() => { $("#splash").classList.add("out"); render(true); }, wait);
 })();
