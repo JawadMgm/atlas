@@ -110,6 +110,7 @@ function matchItem(clause, client){
 function understand(raw){
   const text = norm(raw);
   if(!text) return { say: `Tell me what you did, like **${ex().log}**.` };
+  if(/^(hi|hello|hey|yo|salam|assalamu ?alaikum|good (morning|evening|afternoon))\b/.test(text) && text.split(" ").length <= 4) return { query: "today" };
   if(/^(help|\?|what can you do|commands?|how does this work)/.test(text)) return { help: true };
   const nm = text.match(/^(?:call |nickname )?([a-z0-9 ]{2,20}?) (?:means|is|=|stands for) ([a-z0-9 ]+)$/);
   if(nm){ const c = findClients(nm[2])[0]; if(c && !findClients(nm[1]).length){ const o = nick.get(); o[nm[1].trim()] = c; nick.set(o); return { say: `Got it. **${nm[1].trim()}** now means **${c}** on this device.` }; } }
@@ -168,7 +169,7 @@ function answer(q){
     if(!open.length) return "Nothing is due in the next few weeks.";
     return "Payments coming up:\n" + open.map(p => `• **${p.client}** ${money(p.expected - p.received)}, due ${short(p.dueFrom)}${/overdue/i.test(p.status) ? " (overdue)" : ""}`).join("\n");
   }
-  if(/shoot|office|meeting|calendar|schedule|plan(ned)?\b|days?\b/.test(q) && !/left|today.*post/.test(q)){
+  if(/shoot|office|meeting|calendar|schedule|plan(ned)?\b|\bdays?\b/.test(q) && !/left|today.*post/.test(q)){
     const end = iso(new Date(P(D.today).getTime() + 13*864e5));
     const up = D.days.filter(d => d.date >= D.today && d.date <= end && (!cs.length || cs.includes(d.client)));
     if(!up.length) return "No shoot, office or meeting days in the next two weeks." + (weekly().length ? ` (${weekly().map(r => `${r.client} ${r.type.toLowerCase()} every ${DOW[r.dow]}`).join(", ")}.)` : "");
@@ -261,6 +262,19 @@ async function handle(raw){
   return { text: "I didn't catch that." };
 }
 
+/* ---------- the AI path ---------- */
+let aiReady = true;
+async function applyAI(r){
+  const acts = [];
+  for(const a of (r.actions || [])){
+    if(a.type === "log"){ const args = [a.client, a.item, a.count, "", a.date || D.today]; enqueue("addLog", args); acts.push({ fn: "addLog", args }); }
+    else if(a.type === "paid"){ const args = [a.row, a.amount ?? "", D.today]; enqueue("markPaid", args); acts.push({ fn: "markPaid", args }); }
+    else if(a.type === "day"){ if(await direct("addDay", a.date, a.client, a.dayType || "Other", a.note || "")) acts.push({ fn: "addDay" }); }
+  }
+  if(acts.length){ lastActs = acts; D = derive(S); scheduleSync(600); }
+  return { text: r.reply || "Done.", chips: acts.some(a => a.fn !== "addDay") ? ["Undo"] : null };
+}
+
 /* ---------- view ---------- */
 function bubble(m){
   return `<div class="msg ${m.who}">${md(m.text)}</div>${m.chips && m.chips.length ? `<div class="chips">${m.chips.map(c => `<button class="chip" data-say="${esc(c)}">${esc(c)}</button>`).join("")}</div>` : ""}`;
@@ -291,8 +305,23 @@ async function send(text){
     await Promise.race([sync(), new Promise(r => setTimeout(r, 8000))]);
   }
   D = derive(S);
-  let reply;
-  try{ reply = await handle(text); }catch(e){ reply = { text: "Something went wrong there. Try again." }; }
+  let reply = null;
+  // Real AI first (Gemini, through your own Apps Script). Plain rules when offline or not set up.
+  if(!DEMO && aiReady && navigator.onLine && paired() && !/^(undo|undo that|undo last|oops)$/.test(norm(text))){
+    try{
+      if(OB.get().length) await sync(false);              // the AI reads the sheet, so send pending changes first
+      const r = await api("ask", text, chatLog.get().slice(-9, -1), new Date().toISOString());
+      reply = await applyAI(r);
+    }catch(e){
+      if(/AI not set up|Unknown action/i.test(e.message)) aiReady = false;
+      else if(!e.net) reply = { text: "The AI had a problem (" + e.message.slice(0, 80) + "). I'll use the simple helper for now." };
+    }
+  }
+  if(!reply || /simple helper/.test(reply.text)){
+    const note = reply ? reply.text + "\n\n" : "";
+    try{ reply = await handle(text); }catch(e){ reply = { text: "Something went wrong there. Try again." }; }
+    reply.text = note + reply.text;
+  }
   if(stale && !DEMO){ const t = Number(store.get("synced")); reply.text += `\n\nYou're offline, so this is from your sheet as of ${t ? clock(t) : "the last sync"}.`; }
   chatLog.push({ who: "bot", text: reply.text, chips: reply.chips || null });
   const live = $("#chat");      // the view may have been redrawn while waiting
