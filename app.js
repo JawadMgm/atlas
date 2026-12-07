@@ -145,18 +145,35 @@ async function direct(fn, ...args){
 }
 
 /* S plus whatever is still waiting in the outbox. */
+/* Deliverable periods. "week": Sat–Fri from weekStart. "month": calendar month.
+   "cycle" (or "cycle N"): a billing cycle that ends on day N (default 10) of each month, so it runs from the day after. */
+const CYCLE_DAY = 10;
+const perKind = w => /^cycle/i.test(w.per || "") ? "cycle" : w.per === "week" ? "week" : "month";
+function period(w, today, weekStart){
+  const t = P(today), k = perKind(w);
+  let start, end;
+  if(k === "week"){ start = P(weekStart); end = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 6); }
+  else if(k === "cycle"){
+    const day = Number((String(w.per).match(/\d+/) || [CYCLE_DAY])[0]);
+    start = new Date(t.getFullYear(), t.getMonth() - (t.getDate() > day ? 0 : 1), day + 1);
+    end = new Date(start.getFullYear(), start.getMonth() + 1, day);
+  } else { start = new Date(t.getFullYear(), t.getMonth(), 1); end = new Date(t.getFullYear(), t.getMonth() + 1, 0); }
+  return { kind: k, start: iso(start), end: iso(end), left: Math.max(1, Math.round((end - t) / 864e5) + 1) };
+}
+const perWord = w => perKind(w);
+
 function derive(src){
   if(!src) return null;
   const d = JSON.parse(JSON.stringify(src)), now = iso(new Date());
   if(now > d.today) d.today = now;                      // cached data from an earlier day
   d.pending = 0;
-  const mon = d.today.slice(0, 7);
   OB.get().forEach(j => {
     d.pending++;
     if(j.fn === "addLog"){
       const [c, item, n, note, date] = j.args;
       const w = d.week.find(x => x.client === c && x.item === item);
-      if(w && (w.per === "week" ? date >= d.weekStart : date.slice(0, 7) === mon)){
+      const pr = w && period(w, d.today, d.weekStart);
+      if(w && date >= pr.start && date <= pr.end){
         w.done = Math.max(0, w.done + n); w.left = Math.max(0, w.target - w.done);
         if(!w.left) w.status = "Done"; else if(w.status === "Done") w.status = "";
       }
@@ -169,16 +186,13 @@ function derive(src){
   return d;
 }
 
-/* What to post today to finish on time: weekly items spread to Friday, monthly items to month end. */
+/* What to post today to finish on time: each item spread over the days left in its week, month or cycle. */
 function plan(){
-  const tm = P(D.today);
-  const dWeek = Math.min(7, Math.max(1, 7 - Math.round((tm - P(D.weekStart)) / 864e5)));
-  const dMon = new Date(tm.getFullYear(), tm.getMonth() + 1, 0).getDate() - tm.getDate() + 1;
   const today = {};
   D.log.filter(l => l.date === D.today).forEach(l => { const k = l.client + "|" + l.item; today[k] = (today[k] || 0) + l.count; });
   return D.week.map(w => {
     const dt = Math.max(0, today[w.client + "|" + w.item] || 0);
-    const need = Math.ceil((w.left + dt) / (w.per === "week" ? dWeek : dMon));
+    const need = Math.ceil((w.left + dt) / period(w, D.today, D.weekStart).left);
     return { ...w, dt, need };
   }).filter(x => x.need > 0);
 }
@@ -189,7 +203,6 @@ function suggestions(max = 3){
   if(!D) return [];
   const out = [], tm = P(D.today), dow = tm.getDay();
   const dWeek = Math.min(7, Math.max(1, 7 - Math.round((tm - P(D.weekStart)) / 864e5)));
-  const dMon = new Date(tm.getFullYear(), tm.getMonth() + 1, 0).getDate() - tm.getDate() + 1;
   const inDays = n => iso(new Date(tm.getTime() + n * 864e5));
   // overdue and near payments first: money matters most
   D.payments.filter(p => p.status !== "Paid" && /overdue/i.test(p.status)).forEach(p =>
@@ -201,11 +214,12 @@ function suggestions(max = 3){
     out.push({ w: 7, t: `**${d.client}** ${d.type.toLowerCase()} tomorrow. Plan it tonight${d.type === "Shoot day" ? " and charge your gear" : ""}.` }));
   // pace on deliverables
   D.week.filter(w => w.left > 0).forEach(w => {
-    const days = w.per === "week" ? dWeek : dMon, rate = w.left / days;
+    const pr = period(w, D.today, D.weekStart), days = pr.left, rate = w.left / days;
     const unit = w.item.toLowerCase();
     if(w.per === "week" && dWeek === 1) out.push({ w: 9, t: `Deadline is today: **${w.client}** still needs ${w.left} ${unit}.` });
     else if(rate >= 1.5) out.push({ w: 6 + Math.min(2, rate / 2), t: `**${w.client}** needs ${w.left} ${unit} in ${days} days. Batch-make ${Math.ceil(rate * 2)} today so it doesn't pile up.` });
-    else if(w.per === "month" && w.done === 0 && tm.getDate() >= 5) out.push({ w: 6, t: `**${w.client}** has no ${unit} yet this month. About ${Math.ceil(w.left / Math.max(1, dMon / 7))} a week keeps it on track.` });
+    else if(pr.kind !== "week" && w.done === 0 && Math.round((tm - P(pr.start)) / 864e5) >= 4) out.push({ w: 6, t: `**${w.client}** has no ${unit} yet this ${pr.kind}. About ${Math.ceil(w.left / Math.max(1, days / 7))} a week keeps it on track.` });
+    if(pr.kind === "cycle" && days <= 3 && w.left) out.push({ w: 8.5, t: `**${w.client}** cycle ends ${days === 1 ? "today" : nice(pr.end)}: ${w.left} ${unit} still to go.` });
   });
   // light-touch habits
   const total = D.week.reduce((a, w) => a + w.left, 0);
@@ -263,7 +277,7 @@ function vWeek(){
   ${pl.length ? `<h2>Today <span class="aside">${doneToday} of ${doneToday + todo} done</span></h2>
   <div class="panel">${pl.map(w => `<div class="del today ${w.dt >= w.need ? "ok" : ""}">
       <div class="nm">${sw(w.client)}<div><span class="what">${esc(w.client)}</span> <span class="muted">${esc(w.item.toLowerCase())}</span>
-        <div class="per">${w.left} left this ${w.per === "week" ? "week" : "month"}</div></div></div>
+        <div class="per">${w.left} left this ${perWord(w)}</div></div></div>
       ${ctr(w, "t")}</div>`).join("")}</div>` : ""}
   <h2>Progress <span class="aside">week from ${short(D.weekStart)}</span></h2>
   <div class="panel clients">${Object.entries(by).map(([c, items]) => {
@@ -284,7 +298,7 @@ function vWeek(){
   <h2>All deliverables</h2>
   <div class="panel">${Object.entries(by).map(([c, items]) => `<div class="grp">${sw(c)}${esc(c)}</div>
     ${items.map(w => `<div class="del">
-      <div><span class="what">${esc(w.item)}</span> <span class="per">per ${w.per === "week" ? "week" : "month"}</span>${w.status === "Behind" || w.status === "Done" ? tag(w.status) : ""}</div>
+      <div><span class="what">${esc(w.item)}</span> <span class="per">${perKind(w) === "cycle" ? `cycle to ${short(period(w, D.today, D.weekStart).end)}` : "per " + perWord(w)}</span>${w.status === "Behind" || w.status === "Done" ? tag(w.status) : ""}</div>
       ${ctr(w, "n")}
       <div class="track"><i data-w="${w.target ? Math.min(1, w.done/w.target) : 0}" style="background:${color(c)}"></i></div></div>`).join("")}`).join("")}</div>
   ${installCard()}`;

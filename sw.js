@@ -1,5 +1,5 @@
 /* Caches the app shell so Atlas opens instantly and offline. Sheet data is never cached here. */
-const CACHE = "atlas-v12";
+const CACHE = "atlas-v13";
 const SHELL = ["./", "index.html", "app.css", "demo.js", "app.js", "chat.js", "globe.js", "reminders.js", "manifest.webmanifest",
   "icons/icon-192.png", "icons/icon-512.png", "icons/maskable-512.png", "icons/apple-touch-icon.png"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: "reload" }))))); self.skipWaiting(); });

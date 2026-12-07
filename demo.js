@@ -17,8 +17,8 @@ const DemoAPI = (() => {
     { client: "Lumen Studio", item: "New stories", target: 7, per: "week" },
     { client: "Lumen Studio", item: "Story reposts", target: 5, per: "week" },
     { client: "Kite & Co", item: "Posts", target: 4, per: "week" },
-    { client: "Harbor Fitness", item: "Carousels", target: 8, per: "month" },
-    { client: "Harbor Fitness", item: "Reels", target: 6, per: "month" }
+    { client: "Harbor Fitness", item: "Carousels", target: 8, per: "cycle" },
+    { client: "Harbor Fitness", item: "Reels", target: 6, per: "cycle" }
   ];
   const FEES = { "Northwind Café": [18000, 22], "Lumen Studio": [12000, 10], "Kite & Co": [9000, 28], "Harbor Fitness": [15000, 5] };
 
@@ -27,9 +27,9 @@ const DemoAPI = (() => {
     let r = 7;
     const rnd = () => (r = (r * 9301 + 49297) % 233280) / 233280;
     // posts already made this month, a little behind on purpose so suggestions have something to say
-    for(let d = new Date(t.getFullYear(), t.getMonth(), 1); d < t; d = add(d, 1)){
+    for(let d = new Date(t.getFullYear(), t.getMonth() - 1, 11); d < t; d = add(d, 1)){
       PLAN.forEach(p => {
-        const daily = p.per === "week" ? p.target / 7 : p.target / 30;
+        const daily = p.per === "week" ? p.target / 7 : p.target / 30 * 0.7;
         if(rnd() < daily * (d >= ws ? 0.75 : 1)) log.push({ date: ymd(d), client: p.client, item: p.item, count: 1, note: "" });
       });
     }
@@ -53,9 +53,11 @@ const DemoAPI = (() => {
   function view(s){
     const t = today(), ws = weekStart(t), mon = t.slice(0, 7);
     const week = PLAN.map(p => {
-      const done = Math.max(0, s.log.filter(l => l.client === p.client && l.item === p.item && (p.per === "week" ? l.date >= ws : l.date.slice(0, 7) === mon)).reduce((a, l) => a + l.count, 0));
+      const pr = period(p, t, ws);   // same week / month / cycle rules as the app
+      const done = Math.max(0, s.log.filter(l => l.client === p.client && l.item === p.item && l.date >= pr.start && l.date <= pr.end && l.date <= t).reduce((a, l) => a + l.count, 0));
       const left = Math.max(0, p.target - done);
-      const frac = p.per === "week" ? (Math.round((parse(t) - parse(ws)) / 864e5) + 1) / 7 : parse(t).getDate() / 30;
+      const span = Math.round((parse(pr.end) - parse(pr.start)) / 864e5) + 1;
+      const frac = (span - pr.left + 1) / span;
       return { ...p, done, left, status: left === 0 ? "Done" : done < p.target * frac - 1 ? "Behind" : "" };
     });
     const soon = ymd(add(parse(t), 3));
