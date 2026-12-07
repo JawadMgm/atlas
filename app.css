@@ -14,8 +14,6 @@
   --spring:cubic-bezier(.34,1.56,.64,1);
   --bar:rgba(11,13,17,.92);
   color-scheme:dark;
-  --globe:rgba(241,233,214,.19);
-  --globe-2:rgba(241,233,214,.08);
 }
 :root[data-theme="light"]{
   --bg:#F2EFE8; --s1:#FFFFFF; --s2:#EAE6DD; --line:#DCD6CA;
@@ -23,8 +21,6 @@
   --bone:#16181D; --on-bone:#F6F3EC;
   --good:#2F8A58; --warn:#AD650B; --bad:#C2412F;
   --bar:rgba(242,239,232,.92);
-  --globe:rgba(22,24,29,.16);
-  --globe-2:rgba(22,24,29,.07);
   color-scheme:light;
 }
 .theming,.theming *{transition:background-color .45s var(--ease),border-color .45s var(--ease),color .45s var(--ease)!important}
@@ -243,19 +239,10 @@ select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/
 :root[data-theme="light"] .panel,:root[data-theme="light"] .figs{box-shadow:0 1px 2px rgba(22,24,29,.04),0 8px 24px -16px rgba(22,24,29,.18)}
 :root[data-theme="light"] .step.add{box-shadow:0 4px 12px -6px rgba(22,24,29,.5)}
 
-/* ---------- the globe: a slow wireframe that turns while the app is open ---------- */
+/* ---------- the globe (drawn by globe.js) ---------- */
 .top,main,.syncbar{position:relative;z-index:1}
-.globe-wrap{position:fixed;top:-70px;right:-110px;width:380px;height:380px;perspective:1100px;pointer-events:none;z-index:0}
-.globe{position:absolute;inset:0;transform-style:preserve-3d;transform:rotateX(calc(-16deg + var(--ty,0deg))) rotateZ(14deg) rotateY(var(--tx,0deg));transition:transform 1.2s var(--ease)}
-
-.globe i,.globe b{position:absolute;inset:0;border-radius:50%;transform-style:preserve-3d}
-.globe .m{border:1px solid var(--globe);animation:turnm 48s linear infinite}
-.globe .p{border:1px solid var(--globe-2);transform:translateY(calc(var(--y) * 190px)) rotateX(90deg) scale(var(--s))}
-.globe .sat{inset:auto;top:50%;left:50%;width:7px;height:7px;margin:-3.5px;background:var(--bone);opacity:.55;animation:orbit 16s linear infinite}
-@keyframes turnm{from{transform:rotateY(var(--r))}to{transform:rotateY(calc(var(--r) + 360deg))}}
-@keyframes orbit{from{transform:rotateX(72deg) rotateZ(0deg) translateX(232px) rotateX(-72deg)}to{transform:rotateX(72deg) rotateZ(360deg) translateX(232px) rotateX(-72deg)}}
-@media (min-width:700px){.globe-wrap{right:max(-60px,calc(50vw - 520px));top:-40px;width:460px;height:460px}.globe .p{transform:translateY(calc(var(--y) * 230px)) rotateX(90deg) scale(var(--s))}}
-@media (prefers-reduced-motion:reduce){.globe .m,.globe .sat{animation:none}}
+#globe{position:fixed;top:64px;right:-44px;width:330px;height:330px;pointer-events:none;z-index:0}
+@media (min-width:700px){#globe{top:40px;right:calc(50vw - 380px);width:400px;height:400px}}
 
 /* suggestions */
 .tips{padding:16px 18px;margin-top:20px}

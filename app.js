@@ -373,6 +373,8 @@ function vLog(){
   <div class="panel">${D.log.length ? D.log.map(l => `<div class="row"><span class="when">${nice(l.date)}</span>${sw(l.client)}
     <span class="grow">${esc(l.client)} <span class="muted">${l.count > 0 ? "+" : ""}${l.count} ${esc(l.item.toLowerCase())}</span>${l.note ? ` <span class="faint small">${esc(l.note)}</span>` : ""}${l.pending ? ' <span class="tag t-warn">Waiting to sync</span>' : ""}</span></div>`).join("")
     : '<div class="row muted">Nothing logged yet. Tap + on the Week tab when you post.</div>'}</div>
+  <h2>Reminders</h2>
+  ${typeof remindPanel === "function" ? remindPanel() : ""}
   <h2>This device</h2>
   <div class="panel"><div class="form"><p class="muted" style="margin:0 0 14px">${synced ? `Last synced with your sheet ${new Date(synced).toDateString() === new Date().toDateString() ? "at " + clock(synced) : "on " + short(iso(new Date(synced)))}.` : "Not synced yet."}
     ${D.pending ? ` ${D.pending} ${plural(D.pending, "change is", "changes are")} saved here and will sync when you're online.` : ""}</p>
@@ -572,9 +574,6 @@ function toggleTheme(){
   setTimeout(() => document.documentElement.classList.remove("theming"), 500);
 }
 matchMedia("(prefers-color-scheme: light)").addEventListener("change", applyTheme);
-/* the globe leans a little toward the pointer on PCs */
-addEventListener("pointermove", e => { if(e.pointerType !== "mouse") return; const x = e.clientX / innerWidth - .5, y = e.clientY / innerHeight - .5;
-  document.documentElement.style.setProperty("--tx", (x * 10).toFixed(2) + "deg"); document.documentElement.style.setProperty("--ty", (-y * 10).toFixed(2) + "deg"); }, { passive: true });
 
 /* ---------- boot ---------- */
 (async function boot(){

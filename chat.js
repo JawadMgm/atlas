@@ -285,8 +285,15 @@ async function send(text){
   chatLog.push({ who: "me", text });
   const box = $("#chat");
   if(box){ box.querySelectorAll(".chips").forEach(c => c.remove()); box.insertAdjacentHTML("beforeend", bubble({ who: "me", text }) + '<div class="msg bot typing"><i></i><i></i><i></i></div>'); scrollChat(); }
+  // Answer from the sheet as it is now, not from what was loaded earlier.
+  const synced = Number(store.get("synced")) || 0;
+  if(paired() && navigator.onLine && Date.now() - synced > 15000){
+    await Promise.race([sync(), new Promise(r => setTimeout(r, 8000))]);
+  }
+  D = derive(S);
   let reply;
   try{ reply = await handle(text); }catch(e){ reply = { text: "Something went wrong there. Try again." }; }
+  if(stale && !DEMO){ const t = Number(store.get("synced")); reply.text += `\n\nYou're offline, so this is from your sheet as of ${t ? clock(t) : "the last sync"}.`; }
   chatLog.push({ who: "bot", text: reply.text, chips: reply.chips || null });
   const live = $("#chat");      // the view may have been redrawn while waiting
   if(live){
