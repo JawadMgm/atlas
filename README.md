@@ -23,8 +23,9 @@ Atlas turns a plain Google Sheet into an installable phone and desktop app. Log 
 - **Payments.** Upcoming, paid and overdue at a glance, a year-to-date total and a month-by-month view.
 - **Calendar.** Shoot, office and meeting days alongside payment due dates.
 - **Works offline.** Every change is written to an on-device outbox first and synced in order when the connection returns, so a tap is never lost.
+- **Evening reminders.** A 7 PM notification lists what's left to post before the 8–9 PM slot, on phone and desktop. A companion Apps Script adds a Google Calendar alert so it arrives even with the app closed.
 - **Installable.** Its own icon, splash screen and window on Android, iOS, Windows and macOS.
-- **Day and night mode**, following the system setting, with a slow wireframe globe turning in the background.
+- **Day and night mode**, following the system setting, with a slowly turning dotted globe drawn on a canvas in the background.
 
 ## How it works
 
@@ -39,7 +40,7 @@ Atlas turns a plain Google Sheet into an installable phone and desktop app. Log 
 - **Pairing:** each device is connected once with a private link carrying the API address and key. Neither is in this repository.
 - **Offline:** a service worker caches the app shell; data changes queue in `localStorage` and sync in order.
 - **Chat:** a rule-based parser that runs on the device (numbers, dates like "yesterday" or "12 Dec", several items in one message, fuzzy client names). No message is sent to an AI service.
-- **Motion:** CSS 3D transforms only, so animation stays on the GPU and pauses when the app is hidden. Honors reduced-motion settings.
+- **Motion:** about 900 points projected in 3D on a small canvas at 30 fps, paused while the app is hidden and still for reduced-motion users.
 
 ## Privacy
 
@@ -67,6 +68,8 @@ npx serve .            # or: python3 -m http.server
 | `chat.js` | Chat tab and its natural-language parser |
 | `demo.js` | Mock back end with sample clients for the demo |
 | `app.css` | Design system: Archivo type, dark and light palettes, motion |
-| `sw.js` | Service worker for offline use |
+| `globe.js` | The turning dotted globe |
+| `reminders.js` | 7 PM reminders, in the app and in the background |
+| `sw.js` | Service worker for offline use, background reminders |
 
 Designed and built by Jawad.
