@@ -1,12 +1,13 @@
-/* Atlas chat — tell Atlas what you did in plain words ("posted 2 dMAT carousels",
-   "Bongtong paid", "shoot day Trivents tomorrow", "what's left today?").
+/* Atlas chat — tell Atlas what you did in plain words ("posted 2 carousels for Northwind",
+   "Lumen paid", "shoot day Kite tomorrow", "what's left today?").
    It runs entirely on this device: nothing you type is sent anywhere except the
    resulting change, which goes to your own sheet through the same outbox as a tap. */
 "use strict";
 
 const CHAT_MAX = 60;
 const NUMW = { a:1, an:1, one:1, single:1, two:2, couple:2, three:3, four:4, five:5, six:6, seven:7, eight:8, nine:9, ten:10, eleven:11, twelve:12 };
-const ALIAS = { dmat: ["dreco", "d mat"], foreverfavors: ["forever favors", "forever favours", "foreverfavours", "forever", "ff", "favors"], bongtong: ["bong tong", "bong"], trivents: ["trivent", "trivnts"] };
+/* Nicknames you teach it ("nw means Northwind") are kept on this device only. */
+const nick = { get(){ try{ return JSON.parse(store.get("nicknames") || "{}"); }catch(e){ return {}; } }, set(o){ store.set("nicknames", JSON.stringify(o)); } };
 const WD = ["sunday","monday","tuesday","wednesday","thursday","friday","saturday"];
 const MONW = ["jan","feb","mar","apr","may","jun","jul","aug","sep","oct","nov","dec"];
 const ITEM_SYN = { stories: "story", storys: "story", repost: "repost", reposts: "repost", reshare: "repost", reshared: "repost", shared: "repost",
@@ -21,23 +22,36 @@ let lastActs = [];   // what the last message did, so "undo" can reverse it
 /* ---------- text helpers ---------- */
 const norm = s => String(s).toLowerCase().replace(/[’']/g, "").replace(/[^a-z0-9/ ]+/g, " ").replace(/\s+/g, " ").trim();
 const sing = w => ITEM_SYN[w] || (w.length > 3 ? w.replace(/ies$/, "y").replace(/s$/, "") : w);
+const unit = (item, n) => { const w = item.toLowerCase().split(" "); if(Math.abs(n) === 1){ const l = w.pop(); w.push(l.replace(/ies$/, "y").replace(/([^s])s$/, "$1")); } return w.join(" "); };
 const words = s => norm(s).split(" ").filter(Boolean).map(sing);
 const hasWord = (text, phrase) => new RegExp(`(^|\\s)${phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|\\s)`).test(text);
 
 function clientAliases(){
+  const nk = nick.get();
   return clients().map(c => {
-    const k = norm(c).replace(/ /g, "");
-    return { c, names: [norm(c), k, ...(ALIAS[k] || [])] };
+    const n = norm(c), k = n.replace(/ /g, ""), ws = n.split(" ");
+    const names = [n, k, ...Object.keys(nk).filter(x => nk[x] === c)];
+    if(ws.length > 1){ if(ws[0].length >= 4) names.push(ws[0]); names.push(ws.map(w => w[0]).join("")); }
+    return { c, k, names };
   });
 }
 function findClients(text){
-  const t = norm(text), out = [];
-  clientAliases().forEach(({c, names}) => {
+  const t = norm(text), out = [], tw = t.split(" ");
+  clientAliases().forEach(({c, k, names}) => {
     let pos = -1;
-    names.forEach(n => { const m = t.match(new RegExp(`(^|\\s)${n}($|\\s)`)); if(m && (pos < 0 || m.index < pos)) pos = m.index; });
+    names.forEach(n => { const m = t.match(new RegExp(`(^|\\s)${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|\\s)`)); if(m && (pos < 0 || m.index < pos)) pos = m.index; });
+    // a word of 4+ letters that starts the client's name also counts ("north" for "Northwind")
+    if(pos < 0) tw.forEach(w => { if(pos < 0 && w.length >= 4 && k.startsWith(w)) pos = t.indexOf(w); });
     if(pos >= 0) out.push({ c, pos });
   });
   return out.sort((a, b) => a.pos - b.pos).map(x => x.c);
+}
+/* Example sentences built from the real clients, so the help fits whoever uses it. */
+function ex(){
+  const w = D.week[0] || { client: "a client", item: "post" }, cs = clients();
+  const w2 = D.week.find(x => x.client !== w.client) || w;
+  return { log: `posted 2 ${unit(w.item, 2)} for ${w.client}`, multi: `${w2.client} 1 ${unit(w2.item, 1)} yesterday`,
+    paid: `${cs[cs.length - 1] || w.client} paid`, day: `shoot day ${w2.client} on ${short(iso(new Date(P(D.today).getTime() + 5*864e5)))}`, c: w.client };
 }
 
 /* Dates: today, yesterday, tomorrow, weekday names, "3 dec", "dec 3", "3/12". Returns [iso, text without the date]. */
@@ -95,8 +109,10 @@ function matchItem(clause, client){
 /* ---------- understanding a message ---------- */
 function understand(raw){
   const text = norm(raw);
-  if(!text) return { say: "Tell me what you did, like **posted 2 dMAT carousels**." };
+  if(!text) return { say: `Tell me what you did, like **${ex().log}**.` };
   if(/^(help|\?|what can you do|commands?|how does this work)/.test(text)) return { help: true };
+  const nm = text.match(/^(?:call |nickname )?([a-z0-9 ]{2,20}?) (?:means|is|=|stands for) ([a-z0-9 ]+)$/);
+  if(nm){ const c = findClients(nm[2])[0]; if(c && !findClients(nm[1]).length){ const o = nick.get(); o[nm[1].trim()] = c; nick.set(o); return { say: `Got it. **${nm[1].trim()}** now means **${c}** on this device.` }; } }
   if(/^(undo|undo that|undo last|oops|scratch that|cancel that|revert)$/.test(text)) return { undo: true };
 
   const neg = /(^|\s)(remove|undo|minus|delete|deleted|unlog|take back|wrong|mistake|less)(\s|$)/.test(text);
@@ -123,7 +139,7 @@ function understand(raw){
 
   if(question) return { query: text };
 
-  // Logging posts, possibly several in one message: "trivents 1 reel and 3 stories, dmat carousel"
+  // Logging posts, possibly several in one message: "kite 1 reel and 3 stories, northwind carousel"
   const [date, rest] = takeDate(text, false);
   if(date && date > D.today) return { say: "That date is in the future. Log posts once they're up." };
   const parts = rest.split(/\s*(?:,|;|\+|&|\band\b|\balso\b|\bplus\b|\bthen\b)\s*/).filter(p => p.trim());
@@ -139,7 +155,7 @@ function understand(raw){
   });
   if(logs.length) return { logs, date: date || D.today, unclear };
   if(unclear.length && unclear[0].ask) return { say: "Which one did you mean?", chips: unclear[0].ask.map(w => `${neg ? "remove" : "posted"} 1 ${w.client} ${w.item.toLowerCase()}`) };
-  return { say: "I didn't catch that. Try **posted 2 dMAT carousels**, **Bongtong paid**, **shoot day Trivents tomorrow** or **what's left today?**", chips: ["What's left today?", "Help"] };
+  return { say: `I didn't catch that. Try **${ex().log}**, **${ex().paid}**, **${ex().day}** or **what's left today?**`, chips: ["What's left today?", "Help"] };
 }
 
 /* ---------- answering questions from the data on this device ---------- */
@@ -167,24 +183,25 @@ function answer(q){
   const pl = plan(), todo = pl.filter(x => x.need > x.dt);
   const left = D.week.filter(w => w.left > 0);
   if(!left.length) return "Everything is posted for this week and month. Nice.";
-  let s = todo.length ? "To stay on pace today:\n" + todo.map(x => `• **${x.client}** ${x.need - x.dt} ${x.item.toLowerCase()}`).join("\n") : "You're on pace for today.";
+  let s = todo.length ? "To stay on pace today:\n" + todo.map(x => `• **${x.client}** ${x.need - x.dt} ${unit(x.item, x.need - x.dt)}`).join("\n") : "You're on pace for today.";
   s += "\n\nStill left:\n" + left.map(w => `• ${w.client} ${w.item.toLowerCase()}: ${w.left} this ${w.per === "week" ? "week" : "month"}`).join("\n");
   return s;
 }
 
-const HELP = `Tell me what you did and I'll update your sheet. For example:
-• **posted 2 dMAT carousels**
-• **trivents 1 reel and 3 stories yesterday**
-• **remove 1 Bongtong reel**
-• **Bongtong paid** or **Trivents paid 5000**
-• **shoot day Trivents on 12 Dec**
-• **what's left today?**, **payments due?**, **how is dMAT doing?**
-• **undo** reverses the last thing I did.`;
+const HELP = () => { const e = ex(); return `Tell me what you did and I'll update your sheet. For example:
+• **${e.log}**
+• **${e.multi}**
+• **remove 1 ${unit((D.week[0] || {item: "post"}).item, 1)} for ${e.c}**
+• **${e.paid}**, or with the amount: **${e.paid} 5000**
+• **${e.day}**
+• **what's left today?**, **payments due?**, **how is ${e.c} doing?**, **what should I focus on?**
+• **undo** reverses the last thing I did.
+• Teach me a nickname: **nw means ${e.c}**`; };
 
 /* ---------- doing it ---------- */
 async function handle(raw){
   const r = understand(raw);
-  if(r.help) return { text: HELP };
+  if(r.help) return { text: HELP() };
   if(r.say) return { text: r.say, chips: r.chips };
   if(r.query) return { text: answer(r.query) };
 
@@ -208,7 +225,7 @@ async function handle(raw){
     scheduleSync(800);
     const lines = r.logs.map(l => {
       const w = D.week.find(x => x.client === l.c && x.item === l.item);
-      const what = `${Math.abs(l.n)} ${l.c} ${l.item.toLowerCase()}`;
+      const what = `${Math.abs(l.n)} ${l.c} ${unit(l.item, l.n)}`;
       return `${l.n < 0 ? "Removed" : "Logged"} **${what}**${w ? ` (${w.done}/${w.target} this ${w.per === "week" ? "week" : "month"})` : ""}`;
     });
     let text = lines.join("\n") + (r.date !== D.today ? `\nDated ${nice(r.date)}.` : "");
@@ -254,7 +271,7 @@ function vChat(){
   return `<h1 class="page-t">Chat</h1>
   <div class="chat" id="chat">${[intro, ...l].map((m, i, a) => bubble(i === a.length - 1 ? m : { ...m, chips: null })).join("")}</div>
   <form class="composer" id="composer" autocomplete="off">
-    <input id="msg" placeholder="e.g. posted 2 dMAT carousels" enterkeyhint="send" aria-label="Message">
+    <input id="msg" placeholder="e.g. ${esc(ex().log)}" enterkeyhint="send" aria-label="Message">
     <button class="send" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6"/></svg></button>
   </form>`;
 }

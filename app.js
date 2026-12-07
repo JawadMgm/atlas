@@ -15,13 +15,24 @@ const I = {
   next: '<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>',
   check: '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>'
 };
+/* Demo mode (?demo) keeps its own storage, so trying the demo never touches real data. */
+const MODE = (() => { try{
+  if(new URLSearchParams(location.search).has("demo")) localStorage.setItem("atlas.mode", "demo");
+  if(/pair=/.test(location.hash)) localStorage.setItem("atlas.mode", "live");
+  return localStorage.getItem("atlas.mode") || "live";
+}catch(e){ return "live"; } })();
+const DEMO = MODE === "demo";
+const SHARED = ["theme", "mode"];
 const store = {
-  get(k){ try{ return localStorage.getItem("atlas." + k); }catch(e){ return null; } },
-  set(k, v){ try{ localStorage.setItem("atlas." + k, v); }catch(e){} }
+  key(k){ return (DEMO && !SHARED.includes(k) ? "atlasdemo." : "atlas.") + k; },
+  get(k){ try{ return localStorage.getItem(this.key(k)); }catch(e){ return null; } },
+  set(k, v){ try{ localStorage.setItem(this.key(k), v); }catch(e){} }
 };
+if(DEMO){ store.set("api", "demo"); store.set("key", "demo"); }
 
 /* S = last data from the sheet. D = S with unsynced changes applied (what the screens show). */
 let S = null, D = null, tab = "week", calMonth = null, calSel = null, payFilter = "due", stale = false;
+if(["chat", "log", "pay", "cal"].includes(location.hash.slice(1))) tab = location.hash.slice(1);   // app shortcuts
 let installEvt = null, undoFn = null, bumpIds = [];
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -65,6 +76,7 @@ const paired = () => !!(store.get("api") && store.get("key"));
 /* ---------- server ---------- */
 function netErr(){ const e = new Error("network"); e.net = true; return e; }
 async function api(fn, ...args){
+  if(DEMO) return DemoAPI(fn, args);
   const ctl = new AbortController(), to = setTimeout(() => ctl.abort(), 25000);
   let j;
   try{
@@ -211,10 +223,14 @@ function ctr(w, idp){
     <span class="n num" id="${idp}-${k}">${idp === "t" ? Math.min(w.dt, w.need) : w.done}<span>/${idp === "t" ? w.need : w.target}</span></span>
     <button class="step add" data-log="${esc(w.client)}|${esc(w.item)}|1" data-k="${k}" aria-label="Posted one ${esc(w.client)} ${esc(w.item)}">${I.plus}</button></div>`;
 }
+const standalone = () => matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 function installCard(){
-  if(!installEvt) return "";
-  return `<div class="panel install"><div class="grow"><div class="it">Install Atlas</div><div class="faint small">Opens from its own icon, works offline.</div></div>
-    <button class="btn" data-install>Install</button></div>`;
+  if(standalone()) return "";
+  if(installEvt) return `<div class="panel install"><div class="grow"><div class="it">Install Atlas</div><div class="faint small">Opens from its own icon like any app, and works offline.</div></div>
+    <button class="btn primary" style="width:auto;padding:11px 18px" data-install>Install</button></div>`;
+  if(isIOS()) return `<div class="panel install"><div class="grow"><div class="it">Install Atlas</div><div class="faint small">In Safari, tap Share, then Add to Home Screen.</div></div></div>`;
+  return "";
 }
 
 function vWeek(){
@@ -244,6 +260,7 @@ function vWeek(){
     <p class="hero-s">${sub}</p>
     ${quiet ? `<p class="nudge">${lastLog ? `Nothing logged since ${DOW[P(lastLog.date).getDay()]} ${short(lastLog.date)}.` : "Nothing logged yet."} Tap + as you post, or catch up on the Log tab.</p>` : ""}
   </section>
+  ${installCard()}
   ${(sg => sg.length ? `<div class="panel tips"><div class="tips-h">Suggestions</div>${sg.map(x => `<p>${md(x)}</p>`).join("")}<button class="chip" data-goto="chat">Ask Atlas</button></div>` : "")(suggestions(3))}
   ${pl.length ? `<h2>Today <span class="aside">${doneToday} of ${doneToday + todo} done</span></h2>
   <div class="panel">${pl.map(w => `<div class="del today ${w.dt >= w.need ? "ok" : ""}">
@@ -357,17 +374,21 @@ function vLog(){
     <span class="grow">${esc(l.client)} <span class="muted">${l.count > 0 ? "+" : ""}${l.count} ${esc(l.item.toLowerCase())}</span>${l.note ? ` <span class="faint small">${esc(l.note)}</span>` : ""}${l.pending ? ' <span class="tag t-warn">Waiting to sync</span>' : ""}</span></div>`).join("")
     : '<div class="row muted">Nothing logged yet. Tap + on the Week tab when you post.</div>'}</div>
   <h2>This device</h2>
-  ${installCard()}
   <div class="panel"><div class="form"><p class="muted" style="margin:0 0 14px">${synced ? `Last synced with your sheet ${new Date(synced).toDateString() === new Date().toDateString() ? "at " + clock(synced) : "on " + short(iso(new Date(synced)))}.` : "Not synced yet."}
     ${D.pending ? ` ${D.pending} ${plural(D.pending, "change is", "changes are")} saved here and will sync when you're online.` : ""}</p>
-    <button class="btn" id="qrbtn">Connect another device</button></div></div>`;
+    ${DEMO ? '<button class="btn" data-exitdemo>Leave the demo</button>' : '<button class="btn" id="qrbtn">Connect another device</button>'}</div></div>`;
 }
 
 function vPair(){
   return `<section class="pair">
-    <h1 class="page-t">Connect this device</h1>
-    <p>Open your private setup link on this phone or PC. It connects Atlas to your sheet once, and after that it opens straight away.</p>
-    <p>Already have Atlas on another device? Open its Log tab and tap <b>Connect another device</b>, then scan the code with this phone.</p>
+    <p class="eyebrow">Posts, deadlines and payments</p>
+    <h1 class="page-t">Atlas keeps a freelancer's week on track.</h1>
+    <p>Log each post with one tap or a quick chat message, see what to post today to finish by Friday, and know who pays next. It runs as an app on your phone and PC and works offline.</p>
+    <button class="btn primary" data-demo style="margin-top:18px">Explore the demo</button>
+    <p class="faint small" style="margin-top:10px">Sample clients and numbers. Nothing you do in the demo leaves this browser.</p>
+    ${installCard()}
+    <h2>Using your own Atlas</h2>
+    <p>Open your private setup link on this device once, or scan the code from <b>Log → Connect another device</b> on a device that's already set up.</p>
   </section>`;
 }
 
@@ -407,6 +428,8 @@ function renderSync(){
   if(n && stale) msg = `${n} ${plural(n, "change", "changes")} saved on this device. ${navigator.onLine ? "Retrying soon." : "They'll sync when you're back online."}`;
   else if(n) msg = "Syncing…";
   else if(stale) msg = navigator.onLine ? "Couldn't reach your sheet." : `You're offline.${synced ? " Showing data from " + (new Date(synced).toDateString() === new Date().toDateString() ? clock(synced) : short(iso(new Date(synced)))) + "." : ""}`;
+  el.classList.toggle("demo", DEMO && !msg);
+  if(DEMO && !msg){ el.innerHTML = '<span>Demo with sample clients. Changes stay in this browser.</span><button class="btn ghost" data-reset>Reset</button><button class="btn ghost" data-exitdemo>Exit</button>'; el.hidden = false; return; }
   el.innerHTML = msg ? `<span>${esc(msg)}</span>${stale && navigator.onLine ? '<button class="btn ghost" data-retry>Try again</button>' : ""}` : "";
   el.hidden = !msg || !paired();
 }
@@ -452,7 +475,7 @@ function logIt(c, item, n, k, quiet){
   enqueue("addLog", [c, item, n, "", iso(new Date())]);
   if(k) bumpIds = ["t-" + k, "n-" + k];
   render(false);
-  if(!quiet) toast(n > 0 ? `Logged one ${c} ${item.toLowerCase()}` : `Removed one ${c} ${item.toLowerCase()}`, n > 0 ? () => logIt(c, item, -n, k, true) : null);
+  if(!quiet) toast(n > 0 ? `Logged 1 ${c} ${unit(item, 1)}` : `Removed 1 ${c} ${unit(item, 1)}`, n > 0 ? () => logIt(c, item, -n, k, true) : null);
   scheduleSync(1200);
 }
 function editPay(row){
@@ -511,6 +534,9 @@ document.addEventListener("click", async e => {
   if(ds.del){ if(confirm("Remove this day?") && await direct("deleteDay", +ds.del)) toast("Removed"); return; }
   if(ds.addday){ buzz(); if(await direct("addDay", ds.addday, $("#dc").value, $("#dt").value, $("#dn").value)) toast(`Added to ${short(ds.addday)}`); return; }
   if(ds.install !== undefined){ if(installEvt){ installEvt.prompt(); const r = await installEvt.userChoice.catch(() => null); if(r && r.outcome === "accepted") installEvt = null; render(false); } return; }
+  if(ds.demo !== undefined){ location.href = location.pathname + "?demo"; return; }
+  if(ds.exitdemo !== undefined){ store.set("mode", "live"); location.href = location.pathname; return; }
+  if(ds.reset !== undefined){ ["atlasdemo.server", "atlasdemo.data", "atlasdemo.outbox", "atlasdemo.chat"].forEach(k => localStorage.removeItem(k)); location.reload(); return; }
   if(ds.goto){ tab = ds.goto; render(true); return; }
   if(ds.theme !== undefined){ toggleTheme(); return; }
   if(b.id === "qrbtn"){ showQR(); return; }
@@ -527,8 +553,8 @@ addEventListener("online", () => { renderSync(); sync(); });
 addEventListener("offline", renderSync);
 document.addEventListener("visibilitychange", () => { if(!document.hidden && paired()) sync(); });
 setInterval(() => { if(!document.hidden && paired()) sync(); }, 5 * 60 * 1000);
-addEventListener("beforeinstallprompt", e => { e.preventDefault(); installEvt = e; if(D) softRender(); });
-addEventListener("appinstalled", () => { installEvt = null; if(D) softRender(); });
+addEventListener("beforeinstallprompt", e => { e.preventDefault(); installEvt = e; softRender(); });
+addEventListener("appinstalled", () => { installEvt = null; softRender(); });
 
 /* ---------- day / night ---------- */
 function applyTheme(){

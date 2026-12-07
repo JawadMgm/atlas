@@ -263,3 +263,10 @@ select{background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/
 .tips p{margin:8px 0;color:var(--ink-2);font-size:14.5px;line-height:1.45}
 .tips p b{color:var(--ink);font-weight:800}
 .tips .chip{margin-top:6px}
+
+.syncbar.demo{color:var(--ink-2)}
+.syncbar.demo .btn{color:var(--ink);padding:6px 8px}
+.eyebrow{font:800 12.5px Archivo;font-stretch:112%;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);margin:0 0 10px}
+.pair .page-t{font-size:38px;line-height:1.05;max-width:12em}
+.pair h2{margin-top:40px}
+.tabs[hidden]{display:none}
