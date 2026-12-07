@@ -369,7 +369,7 @@ function vLog(){
   </div></div>
   <h2>Recent</h2>
   <div class="panel">${D.log.length ? D.log.map(l => `<div class="row"><span class="when">${nice(l.date)}</span>${sw(l.client)}
-    <span class="grow">${esc(l.client)} <span class="muted">${l.count > 0 ? "+" : ""}${l.count} ${esc(l.item.toLowerCase())}</span>${l.note ? ` <span class="faint small">${esc(l.note)}</span>` : ""}${l.pending ? ' <span class="tag t-warn">Waiting to sync</span>' : ""}</span></div>`).join("")
+    <span class="grow">${esc(l.client)} <span class="muted">${l.count > 0 ? "+" : ""}${l.count} ${esc(l.item.toLowerCase())}</span>${/^IG:/.test(l.note) ? ` <a class="tag t-good" href="https://www.instagram.com/p/${encodeURIComponent(l.note.slice(3))}/" target="_blank" rel="noopener">Seen on Instagram</a>` : l.note ? ` <span class="faint small">${esc(l.note)}</span>` : ""}${l.pending ? ' <span class="tag t-warn">Waiting to sync</span>' : ""}</span></div>`).join("")
     : '<div class="row muted">Nothing logged yet. Tap + on the Week tab when you post.</div>'}</div>
   <h2>Reminders</h2>
   ${typeof remindPanel === "function" ? remindPanel() : ""}
