@@ -16,11 +16,9 @@ const I = {
   check: '<svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>'
 };
 /* Demo mode (?demo) keeps its own storage, so trying the demo never touches real data. */
-const MODE = (() => { try{
-  if(new URLSearchParams(location.search).has("demo")) localStorage.setItem("atlas.mode", "demo");
-  if(/pair=/.test(location.hash)) localStorage.setItem("atlas.mode", "live");
-  return localStorage.getItem("atlas.mode") || "live";
-}catch(e){ return "live"; } })();
+/* The demo only runs while the address says ?demo. It is never remembered, so an
+   installed Atlas (which always opens the plain address) never shows sample data. */
+const MODE = (() => { try{ localStorage.removeItem("atlas.mode"); }catch(e){} return new URLSearchParams(location.search).has("demo") ? "demo" : "live"; })();
 const DEMO = MODE === "demo";
 const SHARED = ["theme", "mode"];
 const store = {
@@ -382,15 +380,26 @@ function vLog(){
 }
 
 function vPair(){
+  const app = standalone();
   return `<section class="pair">
-    <p class="eyebrow">Posts, deadlines and payments</p>
-    <h1 class="page-t">Atlas keeps a freelancer's week on track.</h1>
-    <p>Log each post with one tap or a quick chat message, see what to post today to finish by Friday, and know who pays next. It runs as an app on your phone and PC and works offline.</p>
-    <button class="btn primary" data-demo style="margin-top:18px">Explore the demo</button>
-    <p class="faint small" style="margin-top:10px">Sample clients and numbers. Nothing you do in the demo leaves this browser.</p>
+    <p class="eyebrow">${app ? "One step left" : "Posts, deadlines and payments"}</p>
+    <h1 class="page-t">${app ? "Connect Atlas to your sheet." : "Atlas keeps a freelancer's week on track."}</h1>
+    ${app ? "" : "<p>Log each post with one tap or a quick chat message, see what to post today to finish by Friday, and know who pays next. It runs as an app on your phone and PC and works offline.</p>"}
+    <div class="panel connect"><div class="form">
+      <div class="it">Connect this ${matchMedia("(pointer: coarse)").matches ? "phone" : "device"}</div>
+      <ol class="steps">
+        <li>On a computer where Atlas already shows your clients, open <b>Log</b> and tap <b>Connect another device</b>.</li>
+        <li>Scan the code with this phone's camera and open the link.</li>
+        <li>Come back to Atlas. Your clients appear straight away.</li>
+      </ol>
+      <p class="muted small" style="margin:14px 0 8px">Or paste your private setup link here:</p>
+      <div class="fields" style="margin-top:0"><label style="min-width:0"><input id="pairlink" placeholder="https://jawadmgm.github.io/atlas/#pair=…" autocomplete="off" inputmode="url"></label></div>
+      <button class="btn primary" data-pairlink style="margin-top:12px">Connect</button>
+    </div></div>
     ${installCard()}
-    <h2>Using your own Atlas</h2>
-    <p>Open your private setup link on this device once, or scan the code from <b>Log → Connect another device</b> on a device that's already set up.</p>
+    <h2>Just looking?</h2>
+    <p class="muted">Try Atlas with made-up sample clients. It's clearly marked as a demo, and nothing you do there touches real data.</p>
+    <button class="btn" data-demo style="margin-top:8px">Explore the demo</button>
   </section>`;
 }
 
@@ -431,7 +440,7 @@ function renderSync(){
   else if(n) msg = "Syncing…";
   else if(stale) msg = navigator.onLine ? "Couldn't reach your sheet." : `You're offline.${synced ? " Showing data from " + (new Date(synced).toDateString() === new Date().toDateString() ? clock(synced) : short(iso(new Date(synced)))) + "." : ""}`;
   el.classList.toggle("demo", DEMO && !msg);
-  if(DEMO && !msg){ el.innerHTML = '<span>Demo with sample clients. Changes stay in this browser.</span><button class="btn ghost" data-reset>Reset</button><button class="btn ghost" data-exitdemo>Exit</button>'; el.hidden = false; return; }
+  if(DEMO && !msg){ el.innerHTML = '<span><b>Demo.</b> These are made-up sample clients, not your data.</span><button class="btn ghost" data-reset>Reset</button><button class="btn" data-exitdemo>Leave demo</button>'; el.hidden = false; return; }
   el.innerHTML = msg ? `<span>${esc(msg)}</span>${stale && navigator.onLine ? '<button class="btn ghost" data-retry>Try again</button>' : ""}` : "";
   el.hidden = !msg || !paired();
 }
@@ -537,7 +546,12 @@ document.addEventListener("click", async e => {
   if(ds.addday){ buzz(); if(await direct("addDay", ds.addday, $("#dc").value, $("#dt").value, $("#dn").value)) toast(`Added to ${short(ds.addday)}`); return; }
   if(ds.install !== undefined){ if(installEvt){ installEvt.prompt(); const r = await installEvt.userChoice.catch(() => null); if(r && r.outcome === "accepted") installEvt = null; render(false); } return; }
   if(ds.demo !== undefined){ location.href = location.pathname + "?demo"; return; }
-  if(ds.exitdemo !== undefined){ store.set("mode", "live"); location.href = location.pathname; return; }
+  if(ds.exitdemo !== undefined){ location.href = location.pathname; return; }
+  if(ds.pairlink !== undefined){
+    const m = ($("#pairlink").value || "").match(/pair=([^&\s]+)/);
+    if(!m){ toast("That doesn't look like a setup link."); return; }
+    location.href = location.pathname + "#pair=" + m[1]; location.reload(); return;
+  }
   if(ds.reset !== undefined){ ["atlasdemo.server", "atlasdemo.data", "atlasdemo.outbox", "atlasdemo.chat"].forEach(k => localStorage.removeItem(k)); location.reload(); return; }
   if(ds.goto){ tab = ds.goto; render(true); return; }
   if(ds.theme !== undefined){ toggleTheme(); return; }
