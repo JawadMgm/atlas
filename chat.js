@@ -112,7 +112,7 @@ function understand(raw){
   if(!text) return { say: `Tell me what you did, like **${ex().log}**.` };
   if(/^(hi|hello|hey|yo|salam|assalamu ?alaikum|good (morning|evening|afternoon))\b/.test(text) && text.split(" ").length <= 4) return { query: "today" };
   if(/^(help|\?|what can you do|commands?|how does this work)/.test(text)) return { help: true };
-  const nm = text.match(/^(?:call |nickname )?([a-z0-9 ]{2,20}?) (?:means|is|=|stands for) ([a-z0-9 ]+)$/);
+  const nm = !/^(how|what|who|when|where|which|why|is|are|did|does|do)\b/.test(text) && text.match(/^(?:call |nickname )?([a-z0-9 ]{2,20}?) (?:means|is|=|stands for) ([a-z0-9 ]+)$/);
   if(nm){ const c = findClients(nm[2])[0]; if(c && !findClients(nm[1]).length){ const o = nick.get(); o[nm[1].trim()] = c; nick.set(o); return { say: `Got it. **${nm[1].trim()}** now means **${c}** on this device.` }; } }
   if(/^(undo|undo that|undo last|oops|scratch that|cancel that|revert)$/.test(text)) return { undo: true };
 
@@ -178,14 +178,14 @@ function answer(q){
   if(cs.length){
     return cs.map(c => {
       const items = D.week.filter(w => w.client === c);
-      return `**${c}**\n` + items.map(w => `• ${w.item}: ${w.done} of ${w.target} this ${w.per === "week" ? "week" : "month"}${w.left ? `, ${w.left} left` : ", done"}`).join("\n");
+      return `**${c}**\n` + items.map(w => `• ${w.item}: ${w.done} of ${w.target} this ${perWord(w)}${w.left ? `, ${w.left} left` : ", done"}`).join("\n");
     }).join("\n\n");
   }
   const pl = plan(), todo = pl.filter(x => x.need > x.dt);
   const left = D.week.filter(w => w.left > 0);
   if(!left.length) return "Everything is posted for this week and month. Nice.";
   let s = todo.length ? "To stay on pace today:\n" + todo.map(x => `• **${x.client}** ${x.need - x.dt} ${unit(x.item, x.need - x.dt)}`).join("\n") : "You're on pace for today.";
-  s += "\n\nStill left:\n" + left.map(w => `• ${w.client} ${w.item.toLowerCase()}: ${w.left} this ${w.per === "week" ? "week" : "month"}`).join("\n");
+  s += "\n\nStill left:\n" + left.map(w => `• ${w.client} ${w.item.toLowerCase()}: ${w.left} this ${perWord(w)}`).join("\n");
   return s;
 }
 
@@ -227,7 +227,7 @@ async function handle(raw){
     const lines = r.logs.map(l => {
       const w = D.week.find(x => x.client === l.c && x.item === l.item);
       const what = `${Math.abs(l.n)} ${l.c} ${unit(l.item, l.n)}`;
-      return `${l.n < 0 ? "Removed" : "Logged"} **${what}**${w ? ` (${w.done}/${w.target} this ${w.per === "week" ? "week" : "month"})` : ""}`;
+      return `${l.n < 0 ? "Removed" : "Logged"} **${what}**${w ? ` (${w.done}/${w.target} this ${perWord(w)})` : ""}`;
     });
     let text = lines.join("\n") + (r.date !== D.today ? `\nDated ${nice(r.date)}.` : "");
     if(r.unclear.length) text += `\n\nI wasn't sure about "${r.unclear.map(u => u.p).join('", "')}", so I left it out.`;
